@@ -1,0 +1,6 @@
+{
+  "name": "Hassaan",
+  "description": "Smart Hindi, Hinglish & English voice and chat AI assistant with web commands, notes memory, folder viewer, and interactive photo studio.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
