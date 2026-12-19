@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { ExternalLink, Loader2, Music2, Pause, Play, Volume2 } from 'lucide-react';
+import { Bookmark, BookmarkCheck, ExternalLink, Loader2, Music2, Pause, Play, Volume2 } from 'lucide-react';
 import { SongResult } from '../types';
 
 function formatDuration(ms: number): string {
@@ -48,8 +48,11 @@ interface SongCardListProps {
   ytMusicSearchUrl: string;
   activeSongId: string | null;
   resolvingSongId?: string | null;
+  savingSongId?: string | null;
+  savedSourceIds?: Set<string>;
   isPlaying: boolean;
   onTogglePlay: (song: SongResult) => void;
+  onSaveSong?: (song: SongResult) => void;
   compact?: boolean;
 }
 
@@ -61,8 +64,11 @@ export function SongCardList({
   ytMusicSearchUrl,
   activeSongId,
   resolvingSongId = null,
+  savingSongId = null,
+  savedSourceIds,
   isPlaying,
   onTogglePlay,
+  onSaveSong,
   compact = false,
 }: SongCardListProps) {
   const displaySongs = compact ? songs.slice(0, 6) : songs;
@@ -72,9 +78,11 @@ export function SongCardList({
       {displaySongs.length > 0 ? (
         <div className="divide-y divide-[#E5E8F0] overflow-hidden rounded-xl border border-[#E5E8F0] bg-[#F6F7FB] dark:divide-[#232A3E] dark:border-[#232A3E] dark:bg-[#0B0E17]">
           {displaySongs.map((song) => {
-            const isCurrent = activeSongId === song.id;
+            const isCurrent = activeSongId === song.id || activeSongId === `saved-${song.id}`;
             const playingThis = isCurrent && isPlaying;
             const isResolvingThis = resolvingSongId === song.id;
+            const isSavingThis = savingSongId === song.id;
+            const isSaved = Boolean(song.isOfflineSaved || savedSourceIds?.has(song.id));
             const durationDisplay = song.durationText || formatDuration(song.durationMs);
 
             return (
@@ -147,8 +155,34 @@ export function SongCardList({
                   </div>
                 </div>
 
-                {/* Direct Full-Song Platform Links */}
+                {/* Save Offline & Direct Platform Links */}
                 <div className="flex items-center gap-1.5 shrink-0">
+                  {onSaveSong && (
+                    <button
+                      type="button"
+                      disabled={isSavingThis}
+                      onClick={() => onSaveSong(song)}
+                      title={
+                        isSaved
+                          ? 'Offline Library mein saved hai'
+                          : 'Offline sunne ke liye app mein save karein'
+                      }
+                      className={`inline-flex min-h-[34px] items-center gap-1 rounded-lg border px-2.5 py-1 text-xs font-medium transition-colors whitespace-nowrap disabled:cursor-wait ${
+                        isSaved
+                          ? 'border-emerald-300 bg-emerald-50 text-emerald-800 dark:border-emerald-800/80 dark:bg-emerald-950/40 dark:text-emerald-300'
+                          : 'border-[#E5E8F0] bg-white text-[#111827] hover:border-[#4338CA] hover:text-[#4338CA] dark:border-[#232A3E] dark:bg-[#131724] dark:text-[#E2E8F0] dark:hover:border-[#6366F1] dark:hover:text-[#A5B4FC]'
+                      }`}
+                    >
+                      {isSavingThis ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      ) : isSaved ? (
+                        <BookmarkCheck className="h-3.5 w-3.5" />
+                      ) : (
+                        <Bookmark className="h-3.5 w-3.5" />
+                      )}
+                      <span>{isSavingThis ? 'Saving' : isSaved ? 'Saved' : 'Save'}</span>
+                    </button>
+                  )}
                   <a
                     href={song.youtubeUrl}
                     target="_blank"

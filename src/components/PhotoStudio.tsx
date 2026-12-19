@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
+  Camera,
   Download,
   FlipHorizontal2,
   FlipVertical2,
@@ -32,6 +33,7 @@ interface PhotoStudioProps {
   onReset: () => void;
   onDownload: () => void;
   onToggleVoiceForPhoto: () => void;
+  onOpenLiveCamera?: () => void;
 }
 
 const SLIDER_CONTROLS: Array<{
@@ -69,6 +71,7 @@ export function PhotoStudio({
   onReset,
   onDownload,
   onToggleVoiceForPhoto,
+  onOpenLiveCamera,
 }: PhotoStudioProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -124,7 +127,17 @@ export function PhotoStudio({
             Hinglish ya English mein bolo — Hassaan live photo edit kar dega, ya sliders se fine-tune karein.
           </p>
         </div>
-        <div className="flex items-center gap-2.5">
+        <div className="flex flex-wrap items-center gap-2.5">
+          {onOpenLiveCamera && (
+            <button
+              type="button"
+              onClick={onOpenLiveCamera}
+              className="inline-flex min-h-[40px] items-center gap-2 rounded-lg border border-[#4338CA]/30 bg-[#EEF2FF] px-4 py-2 text-sm font-medium text-[#3730A3] transition-colors hover:bg-[#E0E7FF] whitespace-nowrap shrink-0 dark:border-[#6366F1]/40 dark:bg-[#1E2440] dark:text-[#C7D2FE] dark:hover:bg-[#272F52]"
+            >
+              <Camera className="h-4 w-4" />
+              <span>Live Camera</span>
+            </button>
+          )}
           <button
             type="button"
             onClick={() => fileInputRef.current?.click()}
@@ -161,14 +174,26 @@ export function PhotoStudio({
           <p className="mt-1.5 max-w-md text-sm text-[#525B6D] dark:text-[#94A3B8]">
             Apne computer ya phone se koi bhi photo upload karein ya yahan drag-and-drop karein. Phir bolo: &ldquo;thoda bright aur cinematic kar do&rdquo; ya &ldquo;vintage warm look do&rdquo;.
           </p>
-          <button
-            type="button"
-            onClick={() => fileInputRef.current?.click()}
-            className="mt-6 inline-flex min-h-[44px] items-center gap-2 rounded-xl bg-[#4338CA] px-6 py-2.5 text-sm font-medium text-white transition-colors hover:bg-[#3730A3] whitespace-nowrap shrink-0 dark:bg-[#6366F1] dark:hover:bg-[#4F46E5]"
-          >
-            <ImagePlus className="h-4 w-4" />
-            <span>Gallery se Photo Chuno</span>
-          </button>
+          <div className="mt-6 flex flex-wrap items-center justify-center gap-3">
+            <button
+              type="button"
+              onClick={() => fileInputRef.current?.click()}
+              className="inline-flex min-h-[44px] items-center gap-2 rounded-xl bg-[#4338CA] px-6 py-2.5 text-sm font-medium text-white transition-colors hover:bg-[#3730A3] whitespace-nowrap shrink-0 dark:bg-[#6366F1] dark:hover:bg-[#4F46E5]"
+            >
+              <ImagePlus className="h-4 w-4" />
+              <span>Gallery se Photo Chuno</span>
+            </button>
+            {onOpenLiveCamera && (
+              <button
+                type="button"
+                onClick={onOpenLiveCamera}
+                className="inline-flex min-h-[44px] items-center gap-2 rounded-xl border border-[#4338CA]/35 bg-[#EEF2FF] px-6 py-2.5 text-sm font-medium text-[#3730A3] transition-colors hover:bg-[#E0E7FF] whitespace-nowrap shrink-0 dark:border-[#6366F1]/40 dark:bg-[#1E2440] dark:text-[#C7D2FE]"
+              >
+                <Camera className="h-4 w-4" />
+                <span>Live Camera Kholo</span>
+              </button>
+            )}
+          </div>
         </div>
       ) : (
         <div className="grid flex-1 grid-cols-1 gap-6 lg:grid-cols-[1fr_340px]">

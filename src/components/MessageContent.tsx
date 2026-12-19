@@ -107,6 +107,13 @@ interface MessageContentProps {
   text: string;
 }
 
+function isArabicHeavy(line: string): boolean {
+  const arabicMatches = line.match(/[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF]/g);
+  if (!arabicMatches) return false;
+  const latinMatches = line.match(/[a-zA-Z]/g);
+  return arabicMatches.length >= 6 && arabicMatches.length >= (latinMatches ? latinMatches.length : 0);
+}
+
 export function MessageContent({ text }: MessageContentProps) {
   const segments = text.split(/(```[\s\S]*?```)/g);
 
@@ -127,20 +134,39 @@ export function MessageContent({ text }: MessageContentProps) {
 
         const flushList = (key: string) => {
           if (!listItems) return;
+          const allArabic = listItems.items.some((item) => isArabicHeavy(item));
           if (listItems.ordered) {
             blocks.push(
-              <ol key={key} className="my-1.5 list-decimal space-y-1 pl-5">
-                {listItems.items.map((item, i) => (
-                  <li key={i}>{renderInline(item, `${key}-${i}`)}</li>
-                ))}
+              <ol
+                key={key}
+                dir={allArabic ? 'auto' : undefined}
+                className={`my-1.5 list-decimal space-y-1.5 pl-5 ${allArabic ? 'font-arabic text-[18px] leading-[1.95]' : ''}`}
+              >
+                {listItems.items.map((item, i) => {
+                  const rtl = isArabicHeavy(item);
+                  return (
+                    <li key={i} dir="auto" className={rtl ? 'font-arabic text-[18px] leading-[1.95]' : undefined}>
+                      {renderInline(item, `${key}-${i}`)}
+                    </li>
+                  );
+                })}
               </ol>
             );
           } else {
             blocks.push(
-              <ul key={key} className="my-1.5 list-disc space-y-1 pl-5">
-                {listItems.items.map((item, i) => (
-                  <li key={i}>{renderInline(item, `${key}-${i}`)}</li>
-                ))}
+              <ul
+                key={key}
+                dir={allArabic ? 'auto' : undefined}
+                className={`my-1.5 list-disc space-y-1.5 pl-5 ${allArabic ? 'font-arabic text-[18px] leading-[1.95]' : ''}`}
+              >
+                {listItems.items.map((item, i) => {
+                  const rtl = isArabicHeavy(item);
+                  return (
+                    <li key={i} dir="auto" className={rtl ? 'font-arabic text-[18px] leading-[1.95]' : undefined}>
+                      {renderInline(item, `${key}-${i}`)}
+                    </li>
+                  );
+                })}
               </ul>
             );
           }
@@ -156,16 +182,28 @@ export function MessageContent({ text }: MessageContentProps) {
             return;
           }
 
+          if (trimmed === '---') {
+            flushList(`list-${segIdx}-${lineIdx}`);
+            blocks.push(
+              <hr key={`hr-${segIdx}-${lineIdx}`} className="my-4 border-t border-[#E5E8F0] dark:border-[#232A3E]" />
+            );
+            return;
+          }
+
+          const rtlLine = isArabicHeavy(trimmed);
           const headingMatch = /^(#{1,3})\s+(.+)$/.exec(trimmed);
           if (headingMatch) {
             flushList(`list-${segIdx}-${lineIdx}`);
             const level = headingMatch[1].length;
-            const cls =
-              level === 1
+            const cls = rtlLine
+              ? level === 1
+                ? 'mt-4 mb-2 font-arabic text-2xl font-bold leading-relaxed text-[#111827] dark:text-white'
+                : 'mt-3.5 mb-1.5 font-arabic text-xl font-bold leading-relaxed text-[#111827] dark:text-white'
+              : level === 1
                 ? 'mt-3 mb-1 font-display text-lg font-semibold text-[#111827] dark:text-white'
                 : 'mt-2.5 mb-1 font-display text-base font-semibold text-[#111827] dark:text-white';
             blocks.push(
-              <h3 key={`h-${segIdx}-${lineIdx}`} className={cls}>
+              <h3 key={`h-${segIdx}-${lineIdx}`} dir="auto" className={cls}>
                 {renderInline(headingMatch[2], `h-${segIdx}-${lineIdx}`)}
               </h3>
             );
@@ -194,7 +232,15 @@ export function MessageContent({ text }: MessageContentProps) {
 
           flushList(`list-${segIdx}-${lineIdx}`);
           blocks.push(
-            <p key={`p-${segIdx}-${lineIdx}`} className="leading-relaxed">
+            <p
+              key={`p-${segIdx}-${lineIdx}`}
+              dir="auto"
+              className={
+                rtlLine
+                  ? 'font-arabic text-[19px] leading-[2.05] text-[#111827] dark:text-[#F8FAFC]'
+                  : 'leading-relaxed'
+              }
+            >
               {renderInline(trimmed, `p-${segIdx}-${lineIdx}`)}
             </p>
           );

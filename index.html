@@ -20,7 +20,7 @@
     <link rel="alternate icon" href="/favicon.ico" />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-    <link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,500;12..96,600;12..96,700&family=JetBrains+Mono:wght@400;500&family=Noto+Sans+Devanagari:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
+    <link href="https://fonts.googleapis.com/css2?family=Amiri:wght@400;700&family=Bricolage+Grotesque:opsz,wght@12..96,500;12..96,600;12..96,700&family=JetBrains+Mono:wght@400;500&family=Noto+Sans+Devanagari:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
   </head>
   <body class="bg-[#F6F7FB] text-[#111827] dark:bg-[#0B0E17] dark:text-[#F1F5F9] antialiased selection:bg-[#4338CA]/15 selection:text-[#3730A3] dark:selection:bg-[#6366F1]/25 dark:selection:text-[#C7D2FE]">
     <div id="root"></div>
@@ -29,6 +29,7 @@
       window.addEventListener('beforeinstallprompt', function (e) {
         e.preventDefault();
         window.__szDeferredPrompt = e;
+        window.dispatchEvent(new Event('sz-beforeinstallprompt'));
       });
     </script>
     <script type="module" src="/src/main.tsx"></script>

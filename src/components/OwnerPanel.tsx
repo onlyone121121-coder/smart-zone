@@ -35,6 +35,7 @@ interface OwnerDashboardData {
     visionAnalyses: number;
     nlpAnalyses: number;
     photoEdits: number;
+    studioDocsGenerated?: number;
     startedAt: string;
   };
   totalUnits: number;
@@ -582,11 +583,12 @@ export function OwnerPanel() {
               <div className="divide-y divide-[#E5E8F0] text-sm dark:divide-[#232A3E]">
                 {[
                   { label: 'AI Chat Requests', val: dashboard.usage.aiChatCalls },
+                  { label: 'Paper, Thesis & Book Docs', val: dashboard.usage.studioDocsGenerated ?? 0 },
                   { label: 'Machine Learning Runs', val: dashboard.usage.mlRuns },
                   { label: 'Computer Vision Detections', val: dashboard.usage.visionAnalyses },
                   { label: 'NLP Text Analyses', val: dashboard.usage.nlpAnalyses },
                   { label: 'Song Searches', val: dashboard.usage.songSearches },
-                  { label: 'Full Song Plays (600% Booster)', val: dashboard.usage.songPlays },
+                  { label: 'Full Song Plays (100x–1000x Booster)', val: dashboard.usage.songPlays },
                   { label: 'Photo Studio Edits', val: dashboard.usage.photoEdits },
                 ].map((row) => (
                   <div key={row.label} className="flex items-center justify-between py-2.5">

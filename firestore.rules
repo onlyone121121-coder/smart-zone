@@ -1,0 +1,169 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Shared hardened primitives
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidEpochMs(val) {
+      return val is int && val >= 1577836800000 && val <= 4102444800000;
+    }
+
+    // Reminder validation blueprint (synced verbatim with firebase-blueprint.json)
+    function isValidReminder(data) {
+      return data.keys().hasAll([
+          'ownerId',
+          'title',
+          'note',
+          'dueAtMs',
+          'repeat',
+          'status',
+          'snoozeCount',
+          'soundEnabled',
+          'voiceEnabled',
+          'completedAtMs',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId',
+          'title',
+          'note',
+          'dueAtMs',
+          'repeat',
+          'status',
+          'snoozeCount',
+          'soundEnabled',
+          'voiceEnabled',
+          'completedAtMs',
+          'createdAt',
+          'updatedAt'
+        ])
+        && isValidId(data.ownerId)
+        && data.ownerId == request.auth.uid
+        && data.title is string && data.title.trim().size() >= 1 && data.title.size() <= 140
+        && data.note is string && data.note.size() <= 300
+        && isValidEpochMs(data.dueAtMs)
+        && data.repeat in ['none', 'daily', 'weekly']
+        && data.status in ['pending', 'snoozed', 'done']
+        && data.snoozeCount is int && data.snoozeCount >= 0 && data.snoozeCount <= 50
+        && data.soundEnabled is bool
+        && data.voiceEnabled is bool
+        && (
+          (data.status == 'done' && isValidEpochMs(data.completedAtMs))
+          || (data.status != 'done' && data.completedAtMs is int && data.completedAtMs == 0)
+        )
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidReminderCreate(data) {
+      return isValidReminder(data)
+        && data.createdAt == request.time
+        && data.updatedAt == request.time
+        && (
+          (data.status == 'pending' && data.snoozeCount == 0 && data.completedAtMs == 0)
+          || (data.status == 'snoozed' && data.snoozeCount >= 0 && data.completedAtMs == 0)
+          || (data.status == 'done' && isValidEpochMs(data.completedAtMs))
+        );
+    }
+
+    function isReminderOwner(docData) {
+      return isSignedIn() && docData.ownerId == request.auth.uid;
+    }
+
+    function isReminderEditAction() {
+      return existing().status != 'done'
+        && incoming().status == existing().status
+        && incoming().snoozeCount == existing().snoozeCount
+        && incoming().completedAtMs == 0
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'title',
+          'note',
+          'dueAtMs',
+          'repeat',
+          'soundEnabled',
+          'voiceEnabled',
+          'updatedAt'
+        ]);
+    }
+
+    function isReminderSnoozeAction() {
+      return existing().status != 'done'
+        && incoming().status == 'snoozed'
+        && incoming().snoozeCount == existing().snoozeCount + 1
+        && incoming().completedAtMs == 0
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'dueAtMs',
+          'status',
+          'snoozeCount',
+          'updatedAt'
+        ]);
+    }
+
+    function isReminderCompleteAction() {
+      return existing().status != 'done'
+        && incoming().status == 'done'
+        && isValidEpochMs(incoming().completedAtMs)
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'status',
+          'completedAtMs',
+          'updatedAt'
+        ]);
+    }
+
+    // Private user-owned task reminders
+    match /reminders/{reminderId} {
+      allow get: if isSignedIn()
+        && isValidId(reminderId)
+        && isReminderOwner(existing());
+
+      allow list: if isSignedIn()
+        && resource.data.ownerId == request.auth.uid;
+
+      allow create: if isVerifiedUser()
+        && isValidId(reminderId)
+        && isValidReminderCreate(incoming());
+
+      allow update: if isVerifiedUser()
+        && isValidId(reminderId)
+        && isValidReminder(incoming())
+        && isReminderOwner(existing())
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isReminderEditAction()
+          || isReminderSnoozeAction()
+          || isReminderCompleteAction()
+        );
+
+      allow delete: if isVerifiedUser()
+        && isValidId(reminderId)
+        && isReminderOwner(existing());
+    }
+  }
+}

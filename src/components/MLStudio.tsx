@@ -22,6 +22,7 @@ import {
   Trash2,
   Upload,
 } from 'lucide-react';
+import { AppMode } from '../types';
 import {
   ActivationType,
   AutoMLReport,
@@ -61,6 +62,8 @@ interface VisionAnalysisResult {
   dominantColors: string[];
   ocrText: string;
   tags: string[];
+  elapsedMs?: number;
+  cached?: boolean;
 }
 
 interface NlpAnalysisResult {
@@ -72,6 +75,8 @@ interface NlpAnalysisResult {
   entities: { text: string; type: string }[];
   summary: string;
   hinglishExplanation: string;
+  elapsedMs?: number;
+  cached?: boolean;
 }
 
 interface MlAssistantResult {
@@ -80,6 +85,69 @@ interface MlAssistantResult {
   recommendedModels: string[];
   codeSnippet: string;
   tips: string[];
+  elapsedMs?: number;
+  cached?: boolean;
+}
+
+function formatAnalysisSpeed(elapsedMs?: number, cached?: boolean): string | null {
+  if (cached) return 'Instant cache';
+  if (typeof elapsedMs !== 'number' || !Number.isFinite(elapsedMs) || elapsedMs <= 0) return null;
+  if (elapsedMs < 1000) return `${Math.round(elapsedMs)}ms`;
+  return `${(elapsedMs / 1000).toFixed(1)}s`;
+}
+
+async function resizeImageForFastVision(file: File): Promise<{ dataUrl: string; mimeType: string }> {
+  const fallbackRead = () =>
+    new Promise<{ dataUrl: string; mimeType: string }>((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () =>
+        resolve({
+          dataUrl: String(reader.result || ''),
+          mimeType: file.type || 'image/jpeg',
+        });
+      reader.onerror = () => reject(new Error('Image read failed'));
+      reader.readAsDataURL(file);
+    });
+
+  // Skip re-encoding tiny images so crisp icons/screenshots stay untouched
+  if (file.size > 0 && file.size < 180 * 1024 && /^image\/(png|jpeg|webp)$/i.test(file.type)) {
+    return fallbackRead();
+  }
+
+  try {
+    const objectUrl = URL.createObjectURL(file);
+    try {
+      const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+        const el = new Image();
+        el.onload = () => resolve(el);
+        el.onerror = () => reject(new Error('Image decode failed'));
+        el.src = objectUrl;
+      });
+      const maxSide = 1024;
+      const srcW = img.naturalWidth || img.width;
+      const srcH = img.naturalHeight || img.height;
+      if (!srcW || !srcH) return fallbackRead();
+      const scale = Math.min(1, maxSide / Math.max(srcW, srcH));
+      const dstW = Math.max(1, Math.round(srcW * scale));
+      const dstH = Math.max(1, Math.round(srcH * scale));
+      const canvas = document.createElement('canvas');
+      canvas.width = dstW;
+      canvas.height = dstH;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return fallbackRead();
+      ctx.fillStyle = '#FFFFFF';
+      ctx.fillRect(0, 0, dstW, dstH);
+      ctx.drawImage(img, 0, 0, dstW, dstH);
+      return {
+        dataUrl: canvas.toDataURL('image/jpeg', 0.82),
+        mimeType: 'image/jpeg',
+      };
+    } finally {
+      URL.revokeObjectURL(objectUrl);
+    }
+  } catch {
+    return fallbackRead();
+  }
 }
 
 const CLUSTER_COLORS = [
@@ -154,8 +222,15 @@ function Sparkline({
   );
 }
 
-export function MLStudio() {
+export function MLStudio({
+  programMode = 'online',
+  isOnline = true,
+}: {
+  programMode?: AppMode;
+  isOnline?: boolean;
+}) {
   const [activeTab, setActiveTab] = useState<MLTab>('supervised');
+  const canUseCloudAi = programMode === 'online' && isOnline;
 
   // =========================================================================
   // 1. SUPERVISED & NEURAL NETWORK PLAYGROUND STATE
@@ -589,20 +664,25 @@ export function MLStudio() {
   const [codeResult, setCodeResult] = useState<MlAssistantResult | null>(null);
   const [codeCopied, setCodeCopied] = useState(false);
 
-  const handleVisionFileSelect = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleVisionFileSelect = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    setVisionMime(file.type || 'image/jpeg');
-    const reader = new FileReader();
-    reader.onload = () => {
-      setVisionImagePreview(String(reader.result || ''));
-      setVisionResult(null);
-      setVisionError('');
-    };
-    reader.readAsDataURL(file);
+    setVisionResult(null);
+    setVisionError('');
+    try {
+      const optimized = await resizeImageForFastVision(file);
+      setVisionMime(optimized.mimeType);
+      setVisionImagePreview(optimized.dataUrl);
+    } catch {
+      setVisionError('Photo load karne mein dikkat aayi.');
+    }
   };
 
   const handleRunVisionAnalysis = async () => {
+    if (!canUseCloudAi) {
+      setVisionError('Cloud Vision AI sirf Online Program mein network ke saath chalta hai. Neural Net, K-Means, AutoML aur Q-Learning tabs offline chalte hain.');
+      return;
+    }
     if (!visionImagePreview) {
       setVisionError('Pehle koi photo upload karein.');
       return;
@@ -632,6 +712,10 @@ export function MLStudio() {
   };
 
   const handleRunNlpAnalysis = async () => {
+    if (!canUseCloudAi) {
+      setNlpError('Cloud NLP AI sirf Online Program mein network ke saath chalta hai.');
+      return;
+    }
     if (!nlpText.trim()) return;
     setNlpLoading(true);
     setNlpError('');
@@ -654,6 +738,10 @@ export function MLStudio() {
   };
 
   const handleRunMlCodeGen = async () => {
+    if (!canUseCloudAi) {
+      setCodeError('Cloud Python Code Generator sirf Online Program mein network ke saath chalta hai.');
+      return;
+    }
     if (!codeTopic.trim()) return;
     setCodeLoading(true);
     setCodeError('');
@@ -1763,6 +1851,11 @@ export function MLStudio() {
       {/* ================================================================= */}
       {activeTab === 'ai_ml' && (
         <div className="space-y-5">
+          {!canUseCloudAi && (
+            <div className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-xs font-medium text-amber-950 dark:border-amber-900/60 dark:bg-amber-950/35 dark:text-amber-200">
+              Yeh Vision, NLP &amp; Python Code Generator Cloud AI sirf Online Program mein network ke saath chalta hai. Baaki 4 ML Labs (Neural Net, K-Means, CSV AutoML, Q-Learning RL) bina network 100% offline chalte hain!
+            </div>
+          )}
           {/* Row 1: Computer Vision + NLP Analysis */}
           <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
             {/* Computer Vision Classifier & Detector */}
@@ -1838,9 +1931,16 @@ export function MLStudio() {
               {visionResult && (
                 <div className="space-y-3 rounded-xl border border-[#E5E8F0] bg-[#F8FAFC] p-4 dark:border-[#232A3E] dark:bg-[#0B0E17]">
                   <div>
-                    <p className="text-xs font-semibold text-[#4338CA] dark:text-[#A5B4FC]">
-                      Scene: {visionResult.scene}
-                    </p>
+                    <div className="flex flex-wrap items-baseline justify-between gap-2">
+                      <p className="text-xs font-semibold text-[#4338CA] dark:text-[#A5B4FC]">
+                        Scene: {visionResult.scene}
+                      </p>
+                      {formatAnalysisSpeed(visionResult.elapsedMs, visionResult.cached) && (
+                        <span className="font-mono text-[11px] text-[#64748B] tabular-nums dark:text-[#94A3B8]">
+                          {formatAnalysisSpeed(visionResult.elapsedMs, visionResult.cached)}
+                        </span>
+                      )}
+                    </div>
                     <p className="mt-1 text-xs leading-relaxed text-[#111827] dark:text-[#E2E8F0]">
                       {visionResult.summary}
                     </p>
@@ -1942,7 +2042,14 @@ export function MLStudio() {
                       </p>
                     </div>
                     <div>
-                      <span className="text-[#525B6D] dark:text-[#94A3B8]">Intent</span>
+                      <div className="flex items-baseline justify-between gap-2">
+                        <span className="text-[#525B6D] dark:text-[#94A3B8]">Intent</span>
+                        {formatAnalysisSpeed(nlpResult.elapsedMs, nlpResult.cached) && (
+                          <span className="font-mono text-[11px] text-[#64748B] tabular-nums dark:text-[#94A3B8]">
+                            {formatAnalysisSpeed(nlpResult.elapsedMs, nlpResult.cached)}
+                          </span>
+                        )}
+                      </div>
                       <p className="font-semibold text-[#111827] dark:text-white">
                         {nlpResult.intent}
                       </p>
@@ -2058,9 +2165,16 @@ export function MLStudio() {
             {codeResult && (
               <div className="space-y-3 rounded-xl border border-[#E5E8F0] bg-[#F8FAFC] p-4 dark:border-[#232A3E] dark:bg-[#0B0E17]">
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <h3 className="font-display text-base font-semibold text-[#111827] dark:text-white">
-                    {codeResult.title}
-                  </h3>
+                  <div className="flex flex-wrap items-baseline gap-x-2.5 gap-y-0.5">
+                    <h3 className="font-display text-base font-semibold text-[#111827] dark:text-white">
+                      {codeResult.title}
+                    </h3>
+                    {formatAnalysisSpeed(codeResult.elapsedMs, codeResult.cached) && (
+                      <span className="font-mono text-[11px] text-[#64748B] tabular-nums dark:text-[#94A3B8]">
+                        {formatAnalysisSpeed(codeResult.elapsedMs, codeResult.cached)}
+                      </span>
+                    )}
+                  </div>
                   <div className="flex items-center gap-2">
                     <button
                       type="button"

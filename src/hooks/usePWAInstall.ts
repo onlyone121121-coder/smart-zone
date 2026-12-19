@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 
 export interface BeforeInstallPromptEvent extends Event {
   prompt: () => Promise<void>;
@@ -8,6 +8,7 @@ export interface BeforeInstallPromptEvent extends Event {
 declare global {
   interface Window {
     __szDeferredPrompt?: BeforeInstallPromptEvent | null;
+    __szWarmOfflineShell?: (force?: boolean) => Promise<number>;
   }
 }
 
@@ -21,6 +22,43 @@ export function usePWAInstall() {
   const [isIOS, setIsIOS] = useState(false);
   const [platform, setPlatform] = useState<DevicePlatform>('desktop');
   const [inIframe, setInIframe] = useState(false);
+  const [offlineCacheReady, setOfflineCacheReady] = useState(false);
+  const [offlineCacheCount, setOfflineCacheCount] = useState(0);
+  const [isWarmingCache, setIsWarmingCache] = useState(false);
+
+  const checkOfflineCache = useCallback(async () => {
+    try {
+      if (typeof caches !== 'undefined') {
+        const cache = await caches.open('sz-offline-shell-v3');
+        const keys = await cache.keys();
+        const hasRoot = Boolean((await cache.match('/')) || (await cache.match('/index.html')));
+        setOfflineCacheCount(keys.length);
+        setOfflineCacheReady(hasRoot && keys.length >= 3);
+        return;
+      }
+    } catch {
+      // ignore
+    }
+    if (typeof navigator !== 'undefined' && navigator.serviceWorker?.controller) {
+      navigator.serviceWorker.controller.postMessage({ type: 'GET_CACHE_STATUS' });
+    }
+  }, []);
+
+  const refreshOfflineCache = useCallback(async (): Promise<boolean> => {
+    setIsWarmingCache(true);
+    try {
+      if (typeof window !== 'undefined' && window.__szWarmOfflineShell) {
+        await window.__szWarmOfflineShell(true);
+      }
+      await new Promise((r) => setTimeout(r, 900));
+      await checkOfflineCache();
+      return true;
+    } catch {
+      return false;
+    } finally {
+      setIsWarmingCache(false);
+    }
+  }, [checkOfflineCache]);
 
   useEffect(() => {
     const isStandalone =
@@ -50,9 +88,14 @@ export function usePWAInstall() {
       setPlatform('desktop');
     }
 
-    if (window.__szDeferredPrompt) {
-      setDeferredPrompt(window.__szDeferredPrompt);
-    }
+    const syncFromWindow = () => {
+      if (window.__szDeferredPrompt) {
+        setDeferredPrompt(window.__szDeferredPrompt);
+      }
+    };
+
+    syncFromWindow();
+    void checkOfflineCache();
 
     const handleBeforeInstallPrompt = (e: Event) => {
       e.preventDefault();
@@ -65,29 +108,57 @@ export function usePWAInstall() {
       setIsInstalled(true);
       window.__szDeferredPrompt = null;
       setDeferredPrompt(null);
+      void refreshOfflineCache();
+    };
+
+    const handleSwMessage = (event: MessageEvent) => {
+      const data = event.data as {
+        type?: string;
+        count?: number;
+        ready?: boolean;
+      } | null;
+      if (!data) return;
+      if (data.type === 'SZ_CACHE_READY') {
+        void checkOfflineCache();
+      } else if (data.type === 'SZ_CACHE_STATUS') {
+        if (typeof data.count === 'number') setOfflineCacheCount(data.count);
+        if (typeof data.ready === 'boolean') setOfflineCacheReady(data.ready);
+      }
     };
 
     window.addEventListener('beforeinstallprompt', handleBeforeInstallPrompt);
+    window.addEventListener('sz-beforeinstallprompt', syncFromWindow);
     window.addEventListener('appinstalled', handleAppInstalled);
+    navigator.serviceWorker?.addEventListener('message', handleSwMessage);
+
+    const timer = window.setTimeout(() => void checkOfflineCache(), 3200);
 
     return () => {
+      window.clearTimeout(timer);
       window.removeEventListener('beforeinstallprompt', handleBeforeInstallPrompt);
+      window.removeEventListener('sz-beforeinstallprompt', syncFromWindow);
       window.removeEventListener('appinstalled', handleAppInstalled);
+      navigator.serviceWorker?.removeEventListener('message', handleSwMessage);
     };
-  }, []);
+  }, [checkOfflineCache, refreshOfflineCache]);
 
   const install = async (): Promise<boolean> => {
     const promptTarget = deferredPrompt ?? window.__szDeferredPrompt ?? null;
     if (!promptTarget) return false;
-    await promptTarget.prompt();
-    const { outcome } = await promptTarget.userChoice;
-    if (outcome === 'accepted') {
-      setIsInstalled(true);
-      window.__szDeferredPrompt = null;
-      setDeferredPrompt(null);
-      return true;
+    try {
+      await promptTarget.prompt();
+      const { outcome } = await promptTarget.userChoice;
+      if (outcome === 'accepted') {
+        setIsInstalled(true);
+        window.__szDeferredPrompt = null;
+        setDeferredPrompt(null);
+        void refreshOfflineCache();
+        return true;
+      }
+      return false;
+    } catch {
+      return false;
     }
-    return false;
   };
 
   return {
@@ -96,6 +167,10 @@ export function usePWAInstall() {
     isIOS,
     platform,
     inIframe,
+    offlineCacheReady,
+    offlineCacheCount,
+    isWarmingCache,
+    refreshOfflineCache,
     install,
   };
 }

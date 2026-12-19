@@ -1,16 +1,22 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
+  Bell,
+  Bookmark,
+  BookmarkCheck,
   BookOpen,
   BrainCircuit,
   Calculator,
+  Camera,
   Check,
   ChevronDown,
   ChevronUp,
+  Clapperboard,
   Code2,
   Copy,
   Download,
   ExternalLink,
   FileText,
+  Film,
   Folder,
   FolderOpen,
   GraduationCap,
@@ -31,28 +37,45 @@ import {
   PenLine,
   Play,
   Plus,
+  Presentation,
   Send,
+  Share2,
   SlidersHorizontal,
   Sun,
+  Swords,
   Trash2,
   Volume2,
   VolumeX,
+  Wand2,
+  Wifi,
   WifiOff,
   X,
 } from 'lucide-react';
 import {
   ActiveView,
+  AppMode,
   ChatMessage,
   ChatSession,
   DEFAULT_PHOTO_STATE,
   MessageAction,
   NoteItem,
   PhotoEditState,
+  SavedOfflineSongMeta,
   SongResult,
 } from './types';
 import { parseCommand } from './utils/commandRouter';
 import { BLOCKED_CONTENT_MESSAGE, containsBlockedContent } from './utils/contentFilter';
 import { createCompactJpegBase64, createImageDataUrl } from './utils/canvasPhoto';
+import { buildOfflineAssistantReply } from './utils/offlineAssistant';
+import {
+  deleteSavedSong,
+  getSavedSongBlob,
+  listSavedSongs,
+  saveLocalAudioFiles,
+  saveGeneratedBlobOffline,
+  saveRemoteSongOffline,
+  savedMetaToSongResult,
+} from './utils/offlineSongsDb';
 import {
   createSpeechRecognizer,
   speakText,
@@ -65,18 +88,58 @@ import { NotesPanel } from './components/NotesPanel';
 import { CommandsPanel } from './components/CommandsPanel';
 import { SongCardList } from './components/SongCardList';
 import { SongsPanel } from './components/SongsPanel';
+import { AiSongPrefillRequest } from './components/AiSongComposer';
 import { MLStudio } from './components/MLStudio';
+import { DocumentStudio, StudioPrefillRequest } from './components/DocumentStudio';
 import { OwnerPanel } from './components/OwnerPanel';
+import { FortConquestGame } from './components/FortConquestGame';
+import { AlfiyyahTutor, AlfiyyahPrefillRequest } from './components/AlfiyyahTutor';
+import { FilmCameraStudio } from './components/FilmCameraStudio';
+import { VideoEditorPro } from './components/VideoEditorPro';
+import { PptStudio } from './components/PptStudio';
+import { SharedPptViewer } from './components/SharedPptViewer';
+import {
+  decodeDeckFromShareHash,
+  loadSavedPptDecks,
+  PPT_DECKS_UPDATED_EVENT,
+  sanitizePptDeck,
+} from './utils/pptEngine';
+import { FilmPrefillRequest, PptDeck, PptPrefillRequest, ReminderPrefillRequest, VideoEditorPrefillRequest } from './types';
 import { InstallAppModal } from './components/InstallAppModal';
+import { ReminderOverlay } from './components/ReminderOverlay';
+import { formatReminderTime, getPreTimeMessage } from './utils/reminderEngine';
+import {
+  GuideCharacterStatus,
+  SearchGuideCharacter,
+} from './components/SearchGuideCharacter';
 import { useOnlineStatus, usePWAInstall } from './hooks/usePWAInstall';
 
 const NOTES_STORAGE_KEY = 'notes';
 const THEME_STORAGE_KEY = 'hassaan-theme';
 const HISTORY_STORAGE_KEY = 'hassaan-chat-history';
 const HISTORY_ENABLED_KEY = 'hassaan-save-history';
-const SOUND_BOOST_STORAGE_KEY = 'hassaan-sound-boost-v3';
+const SOUND_BOOST_STORAGE_KEY = 'hassaan-sound-boost-v4';
 const WALLPAPER_STORAGE_KEY = 'hassaan-wallpaper-on';
+const PROGRAM_MODE_STORAGE_KEY = 'smart-zone-program-mode';
 const WALLPAPER_IMAGE_PATH = '/assets/aistudio/image_1ebb357b.png';
+
+const SOUND_BOOST_OPTIONS = [
+  { level: 1, label: '100x' },
+  { level: 2, label: '200x' },
+  { level: 3, label: '300x' },
+  { level: 4, label: '400x' },
+  { level: 5, label: '500x' },
+  { level: 6, label: '600x' },
+  { level: 9, label: '900x' },
+  { level: 10, label: '1000x' },
+] as const;
+
+function computeSmoothBoosterGain(boostLevel: number): number {
+  const clamped = Math.max(1, Math.min(10, boostLevel));
+  // Smooth logarithmic loudness curve: 100x (1.0x clean reference) -> 1000x (~3.25x = +10.2dB clean boost)
+  // Prevents hard waveform clipping so singer vocals never disappear behind instruments.
+  return Number((1 + (clamped - 1) * 0.25).toFixed(2));
+}
 
 function formatPlayerSeconds(totalSec: number): string {
   if (!totalSec || !Number.isFinite(totalSec) || totalSec < 0) return '0:00';
@@ -223,12 +286,28 @@ interface QuickChip {
   prefix?: string;
   isPhoto?: boolean;
   isSongs?: boolean;
+  isGame?: boolean;
   isML?: boolean;
+  isStudio?: boolean;
+  isKhutbah?: boolean;
+  isAiSong?: boolean;
+  isAlfiyyah?: boolean;
+  isFilm?: boolean;
+  isVideoEditor?: boolean;
+  isPpt?: boolean;
   icon: React.ComponentType<{ className?: string }>;
 }
 
 const QUICK_CHIPS: QuickChip[] = [
+  { label: 'PPT / Slides', isPpt: true, icon: Presentation },
+  { label: 'Video Editor', isVideoEditor: true, icon: Film },
+  { label: 'Film & Cam', isFilm: true, icon: Clapperboard },
+  { label: 'Alfiyyah Ustad', isAlfiyyah: true, icon: GraduationCap },
+  { label: 'War Game', isGame: true, icon: Swords },
+  { label: 'AI Song Maker', isAiSong: true, icon: Wand2 },
+  { label: 'Khutbah', isKhutbah: true, icon: Moon },
   { label: 'ML Lab', isML: true, icon: BrainCircuit },
+  { label: 'Paper & Book', isStudio: true, icon: BookOpen },
   { label: 'Songs', isSongs: true, icon: Music2 },
   { label: 'Likho', prefix: 'Mere liye likho: ', icon: PenLine },
   { label: 'Translate', prefix: 'Translate karo English mein: ', icon: Languages },
@@ -243,18 +322,236 @@ const QUICK_CHIPS: QuickChip[] = [
 
 export default function App() {
   const [activeView, setActiveView] = useState<ActiveView>('chat');
+  const [studioPrefill, setStudioPrefill] = useState<StudioPrefillRequest | null>(null);
+  const [aiSongPrefill, setAiSongPrefill] = useState<AiSongPrefillRequest | null>(null);
+  const [alfiyyahPrefill, setAlfiyyahPrefill] = useState<AlfiyyahPrefillRequest | null>(null);
+  const [filmPrefill, setFilmPrefill] = useState<FilmPrefillRequest | null>(null);
+  const [videoEditorPrefill, setVideoEditorPrefill] = useState<VideoEditorPrefillRequest | null>(null);
+  const [pptPrefill, setPptPrefill] = useState<PptPrefillRequest | null>(null);
+  const [reminderPrefill, setReminderPrefill] = useState<ReminderPrefillRequest | null>(null);
+  const [reminderCounts, setReminderCounts] = useState<{ active: number; due: number }>({
+    active: 0,
+    due: 0,
+  });
+  const handleReminderCountChange = useCallback((active: number, due: number) => {
+    setReminderCounts((prev) => (prev.active === active && prev.due === due ? prev : { active, due }));
+  }, []);
+  const [savedPptDecks, setSavedPptDecks] = useState<PptDeck[]>(() => loadSavedPptDecks());
+  const [homePptPrompt, setHomePptPrompt] = useState('');
+  const [isShowcaseOpen, setIsShowcaseOpen] = useState(false);
+  const [showcaseDeck, setShowcaseDeck] = useState<PptDeck | null>(null);
+  const [showcaseLoading, setShowcaseLoading] = useState(false);
+  const [showcaseError, setShowcaseError] = useState('');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [installModalOpen, setInstallModalOpen] = useState(false);
 
   const isOnline = useOnlineStatus();
+  const [manualOfflineLock, setManualOfflineLock] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('smart-zone-manual-offline') === 'true';
+    } catch {
+      return false;
+    }
+  });
+  const [programMode, setProgramMode] = useState<AppMode>(() => {
+    try {
+      if (localStorage.getItem('smart-zone-manual-offline') === 'true') {
+        return 'offline';
+      }
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+        return 'offline';
+      }
+    } catch {
+      // ignore
+    }
+    return 'online';
+  });
+
+  // Automatically bring user back Online as soon as Wi-Fi / internet connects after PC startup
+  // unless they explicitly locked manual Offline mode.
+  useEffect(() => {
+    if (manualOfflineLock) {
+      setProgramMode('offline');
+    } else {
+      setProgramMode(isOnline ? 'online' : 'offline');
+    }
+  }, [isOnline, manualOfflineLock]);
+
+  // Keep Home Screen saved PPT list in sync with PptStudio
+  useEffect(() => {
+    const syncDecks = () => setSavedPptDecks(loadSavedPptDecks());
+    window.addEventListener(PPT_DECKS_UPDATED_EVENT, syncDecks);
+    window.addEventListener('storage', syncDecks);
+    return () => {
+      window.removeEventListener(PPT_DECKS_UPDATED_EVENT, syncDecks);
+      window.removeEventListener('storage', syncDecks);
+    };
+  }, []);
+
+  // Detect ?show-ppt=<id> or #ppt-share=<base64url> and open standalone Show Viewer
+  useEffect(() => {
+    let cancelled = false;
+
+    const loadSharedFromLocation = async () => {
+      try {
+        const params = new URLSearchParams(window.location.search);
+        const shareId = (params.get('show-ppt') || '').trim();
+        const hash = window.location.hash || '';
+
+        if (shareId) {
+          if (!/^[A-Za-z0-9_-]{8,24}$/.test(shareId)) {
+            if (!cancelled) {
+              setIsShowcaseOpen(true);
+              setShowcaseDeck(null);
+              setShowcaseLoading(false);
+              setShowcaseError('Shared PPT link sahi nahi hai.');
+            }
+            return;
+          }
+          if (!cancelled) {
+            setIsShowcaseOpen(true);
+            setShowcaseLoading(true);
+            setShowcaseError('');
+          }
+          const res = await fetch(`/api/ppt/share/${encodeURIComponent(shareId)}`);
+          const data = (await res.json()) as { deck?: unknown; error?: string };
+          if (cancelled) return;
+          if (!res.ok || !data.deck) {
+            setShowcaseDeck(null);
+            setShowcaseError(data.error || 'Yeh shared presentation nahi mili ya expire ho gayi hai.');
+            setShowcaseLoading(false);
+            return;
+          }
+          setShowcaseDeck(sanitizePptDeck(data.deck, {}));
+          setShowcaseLoading(false);
+          return;
+        }
+
+        if (hash.startsWith('#ppt-share=')) {
+          const decoded = decodeDeckFromShareHash(hash.slice('#ppt-share='.length));
+          if (!cancelled) {
+            setIsShowcaseOpen(true);
+            setShowcaseLoading(false);
+            if (decoded) {
+              setShowcaseDeck(decoded);
+              setShowcaseError('');
+            } else {
+              setShowcaseDeck(null);
+              setShowcaseError('Offline shared PPT link invalid ya adhoora hai.');
+            }
+          }
+        }
+      } catch {
+        if (!cancelled) {
+          setIsShowcaseOpen(true);
+          setShowcaseDeck(null);
+          setShowcaseLoading(false);
+          setShowcaseError('Shared PPT load nahi ho saki. Internet connection check karein.');
+        }
+      }
+    };
+
+    void loadSharedFromLocation();
+    const onHashChange = () => {
+      if ((window.location.hash || '').startsWith('#ppt-share=')) {
+        void loadSharedFromLocation();
+      }
+    };
+    window.addEventListener('hashchange', onHashChange);
+    return () => {
+      cancelled = true;
+      window.removeEventListener('hashchange', onHashChange);
+    };
+  }, []);
+
+  const handleCloseShowcaseViewer = useCallback(() => {
+    setIsShowcaseOpen(false);
+    setShowcaseError('');
+    setShowcaseLoading(false);
+    try {
+      const url = new URL(window.location.href);
+      let changed = false;
+      if (url.searchParams.has('show-ppt')) {
+        url.searchParams.delete('show-ppt');
+        changed = true;
+      }
+      if (url.hash.startsWith('#ppt-share=')) {
+        url.hash = '';
+        changed = true;
+      }
+      if (changed) {
+        window.history.replaceState({}, '', url.pathname + url.search + url.hash);
+      }
+    } catch {
+      // Ignore history errors in restricted contexts
+    }
+  }, []);
+
+  const handleSwitchProgramMode = useCallback(
+    (nextMode: AppMode) => {
+      const lockOffline = nextMode === 'offline';
+      setManualOfflineLock(lockOffline);
+      try {
+        localStorage.setItem('smart-zone-manual-offline', lockOffline ? 'true' : 'false');
+        localStorage.setItem(PROGRAM_MODE_STORAGE_KEY, nextMode);
+      } catch {
+        // ignore
+      }
+      setProgramMode(lockOffline ? 'offline' : isOnline ? 'online' : 'offline');
+    },
+    [isOnline]
+  );
   const {
     isInstallable,
     isInstalled,
     isIOS,
     platform,
     inIframe,
+    offlineCacheReady,
+    offlineCacheCount,
+    isWarmingCache,
+    refreshOfflineCache,
     install: installPWA,
   } = usePWAInstall();
+
+  const [backendAlive, setBackendAlive] = useState(true);
+
+  const checkBackendHealth = useCallback(async () => {
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      setBackendAlive(false);
+      return false;
+    }
+    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const timer = controller ? window.setTimeout(() => controller.abort(), 8500) : null;
+    try {
+      const res = await fetch('/api/health', {
+        cache: 'no-store',
+        redirect: 'manual',
+        signal: controller ? controller.signal : undefined,
+      });
+      if (timer) window.clearTimeout(timer);
+      const ct = (res.headers.get('content-type') || '').toLowerCase();
+      const alive = res.ok && !res.redirected && ct.includes('application/json');
+      setBackendAlive(alive);
+      return alive;
+    } catch {
+      if (timer) window.clearTimeout(timer);
+      setBackendAlive(false);
+      return false;
+    }
+  }, []);
+
+  useEffect(() => {
+    void checkBackendHealth();
+  }, [checkBackendHealth, isOnline]);
+
+  useEffect(() => {
+    if (!isOnline || backendAlive) return;
+    const id = window.setInterval(() => {
+      void checkBackendHealth();
+    }, 25000);
+    return () => window.clearInterval(id);
+  }, [isOnline, backendAlive, checkBackendHealth]);
 
   useEffect(() => {
     try {
@@ -328,6 +625,9 @@ export default function App() {
   const [voiceNotice, setVoiceNotice] = useState<string>('');
   const recognizerRef = useRef<SpeechRecognitionLike | null>(null);
   const voiceTriggeredRef = useRef<boolean>(false);
+  const latestVoiceTranscriptRef = useRef<string>('');
+  const mediaRecorderRef = useRef<MediaRecorder | null>(null);
+  const audioChunksRef = useRef<Blob[]>([]);
 
   // Global Songs Search & Shared Audio Player State
   const [songsQuery, setSongsQuery] = useState<string>('');
@@ -339,20 +639,25 @@ export default function App() {
   });
   const [isSearchingSongs, setIsSearchingSongs] = useState<boolean>(false);
   const [songsError, setSongsError] = useState<string>('');
+  const [savedSongs, setSavedSongs] = useState<SavedOfflineSongMeta[]>([]);
+  const [savingSongId, setSavingSongId] = useState<string | null>(null);
+  const [songSaveMessage, setSongSaveMessage] = useState<string>('');
   const [activeSong, setActiveSong] = useState<SongResult | null>(null);
   const [resolvingSongId, setResolvingSongId] = useState<string | null>(null);
   const [isPlayerExpanded, setIsPlayerExpanded] = useState<boolean>(true);
   const [preferVideoMode, setPreferVideoMode] = useState<boolean>(false);
+  const activeBlobUrlRef = useRef<string | null>(null);
   const [soundBoost, setSoundBoost] = useState<number>(() => {
     try {
       const saved = Number(localStorage.getItem(SOUND_BOOST_STORAGE_KEY));
-      if (saved === 1.5 || saved === 3 || saved === 4.5 || saved === 6) return saved;
+      if (SOUND_BOOST_OPTIONS.some((o) => o.level === saved)) return saved;
     } catch {
       // ignore
     }
-    return 6; // Default 600% Ultra Loud Boost
+    return 6; // Default 600x Smooth Boost
   });
   const [bassBoost, setBassBoost] = useState<boolean>(true);
+  const [clearVoice, setClearVoice] = useState<boolean>(true);
   const [isAudioPlaying, setIsAudioPlaying] = useState<boolean>(false);
   const [audioCurrentTime, setAudioCurrentTime] = useState<number>(0);
   const [audioDuration, setAudioDuration] = useState<number>(30);
@@ -361,7 +666,24 @@ export default function App() {
   const audioContextRef = useRef<AudioContext | null>(null);
   const audioGainNodeRef = useRef<GainNode | null>(null);
   const audioBassFilterRef = useRef<BiquadFilterNode | null>(null);
+  const audioVocalFilterRef = useRef<BiquadFilterNode | null>(null);
   const audioSourceConnectedRef = useRef<boolean>(false);
+  const savedSongsRef = useRef<SavedOfflineSongMeta[]>(savedSongs);
+  const activeSongRef = useRef<SongResult | null>(activeSong);
+  const isOnlineRef = useRef<boolean>(isOnline);
+  const playSavedSongRef = useRef<((meta: SavedOfflineSongMeta) => Promise<void>) | null>(null);
+
+  useEffect(() => {
+    savedSongsRef.current = savedSongs;
+  }, [savedSongs]);
+
+  useEffect(() => {
+    activeSongRef.current = activeSong;
+  }, [activeSong]);
+
+  useEffect(() => {
+    isOnlineRef.current = isOnline;
+  }, [isOnline]);
 
   const postYoutubeCommand = useCallback(
     (func: 'playVideo' | 'pauseVideo' | 'stopVideo' | 'unMute' | 'setVolume', args: unknown[] = []) => {
@@ -388,16 +710,35 @@ export default function App() {
     } catch {
       // ignore
     }
-    if (audioGainNodeRef.current) {
-      audioGainNodeRef.current.gain.value = soundBoost;
+    const ctx = audioContextRef.current;
+    const gainNode = audioGainNodeRef.current;
+    const targetGain = computeSmoothBoosterGain(soundBoost);
+    if (gainNode && ctx) {
+      gainNode.gain.setTargetAtTime(targetGain, ctx.currentTime, 0.04);
+    } else if (gainNode) {
+      gainNode.gain.value = targetGain;
     }
   }, [soundBoost]);
 
   useEffect(() => {
-    if (audioBassFilterRef.current) {
-      audioBassFilterRef.current.gain.value = bassBoost ? 7.5 : 0;
+    const ctx = audioContextRef.current;
+    const bassFilter = audioBassFilterRef.current;
+    if (bassFilter && ctx) {
+      bassFilter.gain.setTargetAtTime(bassBoost ? 2.2 : 0, ctx.currentTime, 0.04);
+    } else if (bassFilter) {
+      bassFilter.gain.value = bassBoost ? 2.2 : 0;
     }
   }, [bassBoost]);
+
+  useEffect(() => {
+    const ctx = audioContextRef.current;
+    const vocalFilter = audioVocalFilterRef.current;
+    if (vocalFilter && ctx) {
+      vocalFilter.gain.setTargetAtTime(clearVoice ? 3.2 : 0, ctx.currentTime, 0.04);
+    } else if (vocalFilter) {
+      vocalFilter.gain.value = clearVoice ? 3.2 : 0;
+    }
+  }, [clearVoice]);
 
   // Chat, History & Notes state
   const [saveHistoryEnabled, setSaveHistoryEnabled] = useState<boolean>(() =>
@@ -408,6 +749,10 @@ export default function App() {
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [inputText, setInputText] = useState<string>('');
   const [isBusy, setIsBusy] = useState<boolean>(false);
+  const [chatGuideState, setChatGuideState] = useState<{
+    status: GuideCharacterStatus;
+    message?: string;
+  }>({ status: 'idle' });
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [notes, setNotes] = useState<NoteItem[]>(() => loadNotes());
 
@@ -425,11 +770,47 @@ export default function App() {
   const folderFallbackInputRef = useRef<HTMLInputElement | null>(null);
   const chatEndRef = useRef<HTMLDivElement | null>(null);
 
+  const unlockAudioContextSync = useCallback((): AudioContext | null => {
+    try {
+      const AudioCtx =
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+      if (!AudioCtx) return null;
+      if (!audioContextRef.current) {
+        audioContextRef.current = new AudioCtx();
+      }
+      const ctx = audioContextRef.current;
+      if (ctx.state === 'suspended') {
+        ctx.resume().catch(() => {
+          // ignore resume error until next user gesture
+        });
+      }
+      return ctx;
+    } catch {
+      return null;
+    }
+  }, []);
+
+  useEffect(() => {
+    const resumeAudioOnGesture = () => {
+      const ctx = audioContextRef.current;
+      if (ctx && ctx.state === 'suspended') {
+        ctx.resume().catch(() => {});
+      }
+    };
+    window.addEventListener('pointerdown', resumeAudioOnGesture, { passive: true });
+    window.addEventListener('keydown', resumeAudioOnGesture, { passive: true });
+    return () => {
+      window.removeEventListener('pointerdown', resumeAudioOnGesture);
+      window.removeEventListener('keydown', resumeAudioOnGesture);
+    };
+  }, []);
+
   const ensureAudioElementAndBooster = useCallback(() => {
     if (!audioRef.current) {
       const audio = new Audio();
-      audio.crossOrigin = 'anonymous';
       audio.volume = 1.0;
+      audio.muted = false;
       audio.addEventListener('timeupdate', () => {
         setAudioCurrentTime(audio.currentTime || 0);
       });
@@ -445,76 +826,136 @@ export default function App() {
       });
       audio.addEventListener('play', () => {
         setIsAudioPlaying(true);
+        const ctx = audioContextRef.current;
+        if (ctx && ctx.state === 'suspended') {
+          ctx.resume().catch(() => {});
+        }
+      });
+      audio.addEventListener('playing', () => {
+        const ctx = audioContextRef.current;
+        if (ctx && ctx.state === 'suspended') {
+          ctx.resume().catch(() => {});
+        }
+      });
+      audio.addEventListener('error', () => {
+        const curSong = activeSongRef.current;
+        if (!curSong) {
+          setIsAudioPlaying(false);
+          return;
+        }
+        const savedCopy = savedSongsRef.current.find(
+          (m) =>
+            m.id === curSong.id ||
+            m.sourceSongId === curSong.id ||
+            (curSong.savedSongId && m.id === curSong.savedSongId)
+        );
+        if (savedCopy && !curSong.isOfflineSaved && playSavedSongRef.current) {
+          void playSavedSongRef.current(savedCopy);
+          return;
+        }
+        if (isOnlineRef.current && curSong.videoId) {
+          setPreferVideoMode(true);
+          setIsPlayerExpanded(true);
+          setIsAudioPlaying(true);
+        } else {
+          setIsAudioPlaying(false);
+          if (!isOnlineRef.current && !curSong.isOfflineSaved) {
+            setSongsError(
+              'Network band hai. Bina internet chalane ke liye Saved Songs library se song play karein.'
+            );
+          }
+        }
       });
       audioRef.current = audio;
     }
 
     const audio = audioRef.current;
+    audio.muted = false;
+    audio.volume = 1.0;
+    audio.defaultPlaybackRate = 1.0;
+    audio.playbackRate = 1.0;
+    if ('preservesPitch' in audio) {
+      audio.preservesPitch = true;
+    }
     try {
-      const AudioCtx =
-        window.AudioContext ||
-        (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-      if (AudioCtx && !audioContextRef.current) {
-        audioContextRef.current = new AudioCtx();
-      }
-      const ctx = audioContextRef.current;
-      if (ctx && ctx.state === 'suspended') {
-        ctx.resume().catch(() => {
-          // ignore resume failure
-        });
-      }
-      if (ctx && !audioSourceConnectedRef.current) {
+      const ctx = unlockAudioContextSync();
+      // Only route HTMLAudioElement into Web Audio when AudioContext is genuinely running!
+      // If suspended, keep native speaker output untouched so sound ALWAYS comes out.
+      if (ctx && ctx.state === 'running' && !audioSourceConnectedRef.current) {
         const source = ctx.createMediaElementSource(audio);
-        const bassFilter = ctx.createBiquadFilter();
-        bassFilter.type = 'lowshelf';
-        bassFilter.frequency.value = 115;
-        bassFilter.gain.value = bassBoost ? 7.5 : 0;
 
-        const presenceFilter = ctx.createBiquadFilter();
-        presenceFilter.type = 'peaking';
-        presenceFilter.frequency.value = 2200;
-        presenceFilter.Q.value = 0.9;
-        presenceFilter.gain.value = 4.5;
+        // Highpass removes speaker-choking sub-bass rumble so music stays tight & fast
+        const subFilter = ctx.createBiquadFilter();
+        subFilter.type = 'highpass';
+        subFilter.frequency.value = 40;
+        subFilter.Q.value = 0.7;
+
+        // Gentle low-mid cleanup prevents instruments from muddying vocals
+        const lowMidClean = ctx.createBiquadFilter();
+        lowMidClean.type = 'peaking';
+        lowMidClean.frequency.value = 240;
+        lowMidClean.Q.value = 0.85;
+        lowMidClean.gain.value = -1.5;
+
+        // Vocal presence boost brings the singer's voice cleanly in front of music
+        const vocalFilter = ctx.createBiquadFilter();
+        vocalFilter.type = 'peaking';
+        vocalFilter.frequency.value = 2400;
+        vocalFilter.Q.value = 0.7;
+        vocalFilter.gain.value = clearVoice ? 3.2 : 0;
 
         const clarityFilter = ctx.createBiquadFilter();
         clarityFilter.type = 'highshelf';
-        clarityFilter.frequency.value = 5000;
-        clarityFilter.gain.value = 4.0;
+        clarityFilter.frequency.value = 6500;
+        clarityFilter.gain.value = 1.8;
 
-        // Leveler evens out quieter verses BEFORE gain amplification
+        // Warm tight bass placed after vocal EQ so bass never swallows the singer
+        const bassFilter = ctx.createBiquadFilter();
+        bassFilter.type = 'lowshelf';
+        bassFilter.frequency.value = 85;
+        bassFilter.gain.value = bassBoost ? 2.2 : 0;
+
+        // Light transparent RMS leveller (no aggressive pumping or dragging)
         const levelCompressor = ctx.createDynamicsCompressor();
-        levelCompressor.threshold.value = -26;
-        levelCompressor.knee.value = 12;
-        levelCompressor.ratio.value = 4.5;
-        levelCompressor.attack.value = 0.004;
-        levelCompressor.release.value = 0.16;
+        levelCompressor.threshold.value = -18;
+        levelCompressor.knee.value = 16;
+        levelCompressor.ratio.value = 2.0;
+        levelCompressor.attack.value = 0.015;
+        levelCompressor.release.value = 0.18;
 
-        // True output boost gain AFTER leveling (up to 6.0x = 600%)
+        const targetGain = computeSmoothBoosterGain(soundBoost);
         const gainNode = ctx.createGain();
-        gainNode.gain.value = soundBoost;
+        gainNode.gain.setValueAtTime(targetGain, ctx.currentTime);
 
-        // Brickwall safety limiter prevents harsh clipping while preserving max loudness
+        // Clean fast ceiling limiter prevents clipping with zero WaveShaper fuzz
         const outputLimiter = ctx.createDynamicsCompressor();
-        outputLimiter.threshold.value = -0.3;
-        outputLimiter.knee.value = 0;
-        outputLimiter.ratio.value = 20;
-        outputLimiter.attack.value = 0.001;
-        outputLimiter.release.value = 0.05;
+        outputLimiter.threshold.value = -0.5;
+        outputLimiter.knee.value = 4;
+        outputLimiter.ratio.value = 8;
+        outputLimiter.attack.value = 0.002;
+        outputLimiter.release.value = 0.08;
 
         source
-          .connect(bassFilter)
-          .connect(presenceFilter)
+          .connect(subFilter)
+          .connect(lowMidClean)
+          .connect(vocalFilter)
           .connect(clarityFilter)
+          .connect(bassFilter)
           .connect(levelCompressor)
           .connect(gainNode)
           .connect(outputLimiter)
           .connect(ctx.destination);
 
         audioBassFilterRef.current = bassFilter;
+        audioVocalFilterRef.current = vocalFilter;
         audioGainNodeRef.current = gainNode;
         audioSourceConnectedRef.current = true;
-      } else if (audioGainNodeRef.current) {
-        audioGainNodeRef.current.gain.value = soundBoost;
+      } else if (audioGainNodeRef.current && ctx) {
+        audioGainNodeRef.current.gain.setTargetAtTime(
+          computeSmoothBoosterGain(soundBoost),
+          ctx.currentTime,
+          0.04
+        );
       }
     } catch {
       // Fallback: regular max HTML5 audio volume if Web Audio API cannot attach
@@ -522,48 +963,348 @@ export default function App() {
     }
 
     return audio;
-  }, [bassBoost, soundBoost]);
+  }, [bassBoost, clearVoice, soundBoost, unlockAudioContextSync]);
+
+  useEffect(() => {
+    listSavedSongs()
+      .then((list) => setSavedSongs(list))
+      .catch(() => {});
+  }, []);
+
+  const savedSourceIds = React.useMemo(
+    () => new Set(savedSongs.map((s) => s.sourceSongId)),
+    [savedSongs]
+  );
+
+  const revokeActiveBlobUrl = useCallback(() => {
+    if (activeBlobUrlRef.current) {
+      try {
+        URL.revokeObjectURL(activeBlobUrlRef.current);
+      } catch {
+        // ignore
+      }
+      activeBlobUrlRef.current = null;
+    }
+  }, []);
 
   const startBoostedAudioPlayback = useCallback(
-    (audioUrl: string, songDurationMs?: number) => {
+    (audioUrl: string, songDurationMs?: number, keepBlobUrl = false) => {
+      if (!keepBlobUrl) {
+        revokeActiveBlobUrl();
+      }
       const audio = ensureAudioElementAndBooster();
       setAudioCurrentTime(0);
       if (songDurationMs && songDurationMs > 0) {
         setAudioDuration(Math.floor(songDurationMs / 1000));
       }
-      audio.src = audioUrl;
+      // Same-origin streaming proxy avoids Chrome WebAudio cross-origin zeroing (pure silence)
+      const resolvedSrc = audioUrl.startsWith('https://')
+        ? `/api/songs/audio-proxy?url=${encodeURIComponent(audioUrl)}`
+        : audioUrl;
+      audio.pause();
+      audio.muted = false;
+      audio.preload = 'auto';
+      audio.defaultPlaybackRate = 1.0;
+      audio.playbackRate = 1.0;
+      audio.src = resolvedSrc;
       audio.volume = 1.0;
+      audio.load();
       audio.play().catch(() => setIsAudioPlaying(false));
     },
-    [ensureAudioElementAndBooster]
+    [ensureAudioElementAndBooster, revokeActiveBlobUrl]
+  );
+
+  const handlePlaySavedSong = useCallback(
+    async (meta: SavedOfflineSongMeta) => {
+      unlockAudioContextSync();
+      stopSpeaking();
+      setSongsError('');
+
+      if (
+        activeSong?.id === meta.id &&
+        activeSong?.isOfflineSaved &&
+        audioRef.current?.src &&
+        !audioRef.current.error
+      ) {
+        const audio = ensureAudioElementAndBooster();
+        if (audio.paused) {
+          audio.play().catch(() => setIsAudioPlaying(false));
+        } else {
+          audio.pause();
+        }
+        return;
+      }
+
+      if (audioRef.current) {
+        audioRef.current.pause();
+        audioRef.current.currentTime = 0;
+      }
+      postYoutubeCommand('stopVideo');
+
+      try {
+        const blob = await getSavedSongBlob(meta.id);
+        if (!blob) {
+          setSongsError('Saved song ki file nahi mili. Dobara save karein.');
+          return;
+        }
+        revokeActiveBlobUrl();
+        const objectUrl = URL.createObjectURL(blob);
+        activeBlobUrlRef.current = objectUrl;
+
+        const songObj: SongResult = {
+          ...savedMetaToSongResult(meta),
+          fullAudioUrl: objectUrl,
+        };
+        setPreferVideoMode(false);
+        setActiveSong(songObj);
+        startBoostedAudioPlayback(objectUrl, meta.durationMs, true);
+      } catch {
+        setSongsError('Saved offline song chalane mein dikkat aa gayi.');
+      }
+    },
+    [
+      activeSong,
+      ensureAudioElementAndBooster,
+      postYoutubeCommand,
+      revokeActiveBlobUrl,
+      startBoostedAudioPlayback,
+    ]
   );
 
   useEffect(() => {
-    const audio = audioRef.current;
-    if (!audio) return;
-    const onError = () => {
-      if (activeSong?.videoId) {
-        setPreferVideoMode(true);
-        setIsPlayerExpanded(true);
-        setIsAudioPlaying(true);
-      } else {
-        setIsAudioPlaying(false);
+    playSavedSongRef.current = handlePlaySavedSong;
+  }, [handlePlaySavedSong]);
+
+  const handleSaveSongOffline = useCallback(
+    async (song: SongResult) => {
+      const alreadySaved = Boolean(
+        song.isOfflineSaved ||
+          savedSourceIds.has(song.id) ||
+          (song.savedSongId && savedSongs.some((s) => s.id === song.savedSongId))
+      );
+      if (alreadySaved) {
+        setSongSaveMessage(`"${song.title}" pehle se Offline Library mein saved hai ✓`);
+        window.setTimeout(() => setSongSaveMessage(''), 3500);
+        return;
       }
-    };
-    audio.addEventListener('error', onError);
-    return () => audio.removeEventListener('error', onError);
-  }, [activeSong]);
+      if (!isOnline && !song.fullAudioUrl && !song.previewUrl) {
+        setSongsError('Naya online song save karne ke liye internet chalu karein.');
+        return;
+      }
+
+      setSavingSongId(song.id);
+      setSongsError('');
+      setSongSaveMessage('');
+      try {
+        let targetSong = song;
+        if (!targetSong.fullAudioUrl && !targetSong.previewUrl) {
+          if (!isOnline) {
+            throw new Error('Is gane ki audio download karne ke liye network chalu karein.');
+          }
+          const res = await fetch('/api/songs/resolve-full', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              title: song.title,
+              artist: song.artist,
+              durationMs: song.durationMs,
+              videoId: song.videoId,
+            }),
+          });
+          if (res.ok) {
+            const data = (await res.json()) as {
+              videoId?: string;
+              fullAudioUrl?: string;
+              durationText?: string;
+              durationMs?: number;
+              youtubeUrl?: string;
+              ytMusicUrl?: string;
+            };
+            if (data.fullAudioUrl) {
+              targetSong = {
+                ...song,
+                fullAudioUrl: data.fullAudioUrl,
+                videoId: song.videoId || data.videoId,
+                durationText: song.durationText || data.durationText,
+                durationMs: song.durationMs || data.durationMs || 0,
+              };
+              setSongsList((prev) =>
+                prev.map((item) => (item.id === song.id ? targetSong : item))
+              );
+            }
+          }
+        }
+
+        if (!targetSong.fullAudioUrl && !targetSong.previewUrl) {
+          throw new Error(
+            'Is video ka exact same audio stream offline save ke liye uplabdh nahi hai — galat gana save na ho isliye dusra track save nahi kiya gaya. Kisi "Loud Audio" track par Save dabayein ya device se .mp3/.m4a file add karein.'
+          );
+        }
+
+        const savedMeta = await saveRemoteSongOffline(targetSong);
+        setSavedSongs((prev) => [
+          savedMeta,
+          ...prev.filter((item) => item.id !== savedMeta.id),
+        ]);
+        if (activeSong?.id === song.id || activeSong?.id === targetSong.id) {
+          setActiveSong((prev) =>
+            prev ? { ...prev, savedSongId: savedMeta.id } : prev
+          );
+        }
+        setSongSaveMessage(
+          `"${savedMeta.title}" app mein save ho gaya! Ab yeh Offline Program mein bina internet chalega ✓`
+        );
+        window.setTimeout(() => setSongSaveMessage(''), 4500);
+      } catch (err) {
+        setSongsError(err instanceof Error ? err.message : 'Song offline save nahi ho paya.');
+      } finally {
+        setSavingSongId(null);
+      }
+    },
+    [activeSong?.id, isOnline, savedSongs, savedSourceIds]
+  );
+
+  const handleDeleteSavedSong = useCallback(
+    async (id: string) => {
+      try {
+        await deleteSavedSong(id);
+        setSavedSongs((prev) => prev.filter((item) => item.id !== id));
+        if (activeSong?.id === id) {
+          if (audioRef.current) {
+            audioRef.current.pause();
+            audioRef.current.currentTime = 0;
+          }
+          revokeActiveBlobUrl();
+          setActiveSong(null);
+          setIsAudioPlaying(false);
+        }
+      } catch {
+        setSongsError('Saved song delete nahi ho paya.');
+      }
+    },
+    [activeSong, revokeActiveBlobUrl]
+  );
+
+  const handleImportLocalAudioFiles = useCallback(async (files: FileList) => {
+    setSongsError('');
+    try {
+      const added = await saveLocalAudioFiles(files);
+      if (added.length === 0) {
+        setSongsError('Koi valid audio file (.mp3, .m4a, .wav, .ogg) nahi mili.');
+        return;
+      }
+      setSavedSongs((prev) => [...added, ...prev]);
+      setSongSaveMessage(
+        `${added.length} song${added.length > 1 ? 's' : ''} aapki device se Offline Library mein save ho ${added.length > 1 ? 'gaye' : 'gaya'} ✓`
+      );
+      window.setTimeout(() => setSongSaveMessage(''), 4500);
+    } catch {
+      setSongsError('Local song file add karne mein dikkat aa gayi.');
+    }
+  }, []);
+
+  const handlePlayGeneratedTrack = useCallback(
+    (song: SongResult, audioBlob: Blob) => {
+      unlockAudioContextSync();
+      stopSpeaking();
+      setSongsError('');
+
+      if (activeSong?.id === song.id && audioRef.current?.src && !audioRef.current.error) {
+        const audio = ensureAudioElementAndBooster();
+        if (audio.paused) {
+          audio.play().catch(() => setIsAudioPlaying(false));
+        } else {
+          audio.pause();
+        }
+        return;
+      }
+
+      if (audioRef.current) {
+        audioRef.current.pause();
+        audioRef.current.currentTime = 0;
+      }
+      postYoutubeCommand('stopVideo');
+
+      revokeActiveBlobUrl();
+      const playerObjUrl = URL.createObjectURL(audioBlob);
+      activeBlobUrlRef.current = playerObjUrl;
+
+      setPreferVideoMode(false);
+      setActiveSong({
+        ...song,
+        previewUrl: playerObjUrl,
+        fullAudioUrl: playerObjUrl,
+      });
+      startBoostedAudioPlayback(playerObjUrl, song.durationMs, true);
+    },
+    [
+      activeSong?.id,
+      ensureAudioElementAndBooster,
+      postYoutubeCommand,
+      revokeActiveBlobUrl,
+      startBoostedAudioPlayback,
+      unlockAudioContextSync,
+    ]
+  );
+
+  const handleSaveGeneratedTrack = useCallback(
+    async (opts: {
+      id: string;
+      title: string;
+      artist: string;
+      album: string;
+      durationMs: number;
+      durationText: string;
+      audioBlob: Blob;
+    }) => {
+      try {
+        const savedMeta = await saveGeneratedBlobOffline(opts);
+        setSavedSongs((prev) => [savedMeta, ...prev.filter((item) => item.id !== savedMeta.id)]);
+        setSongSaveMessage(
+          `"${savedMeta.title}" app mein save ho gaya! Ab yeh bina internet Offline Program mein bhi chalega ✓`
+        );
+        window.setTimeout(() => setSongSaveMessage(''), 4500);
+      } catch (err) {
+        setSongsError(err instanceof Error ? err.message : 'Generated song save nahi ho paya.');
+      }
+    },
+    []
+  );
 
   // Full song + sound boosted audio playback controls
   const handleTogglePlaySong = useCallback(
     async (song: SongResult) => {
+      unlockAudioContextSync();
       stopSpeaking();
+      setSongsError('');
 
-      const activeUsingBoostedAudio = Boolean(
-        activeSong && !preferVideoMode && (activeSong.fullAudioUrl || !activeSong.videoId)
+      const offlineCopy = savedSongs.find(
+        (m) =>
+          m.id === song.id ||
+          m.sourceSongId === song.id ||
+          (song.savedSongId && m.id === song.savedSongId)
+      );
+      const isSameSong = Boolean(
+        activeSong &&
+          (activeSong.id === song.id || (offlineCopy && activeSong.id === offlineCopy.id))
       );
 
-      if (activeSong?.id === song.id) {
+      const activeUsingBoostedAudio = Boolean(
+        activeSong && !preferVideoMode && (activeSong.fullAudioUrl || activeSong.previewUrl || !activeSong.videoId)
+      );
+
+      if (isSameSong && activeSong) {
+        // If playing/paused from an online stream or video, but user is now offline or in Offline Program
+        // and has a saved copy, seamlessly switch to the IndexedDB offline Blob!
+        if (
+          offlineCopy &&
+          !activeSong.isOfflineSaved &&
+          (!isOnline || programMode === 'offline' || preferVideoMode || audioRef.current?.error)
+        ) {
+          await handlePlaySavedSong(offlineCopy);
+          return;
+        }
+
         if (activeUsingBoostedAudio) {
           const audio = ensureAudioElementAndBooster();
           if (audio.paused) {
@@ -574,6 +1315,12 @@ export default function App() {
           return;
         }
         if (activeSong.videoId) {
+          if (!isOnline || programMode === 'offline') {
+            setSongsError(
+              'YouTube video bina network nahi chalta. Offline sunne ke liye Saved Songs se play karein.'
+            );
+            return;
+          }
           if (isAudioPlaying) {
             postYoutubeCommand('pauseVideo');
             setIsAudioPlaying(false);
@@ -584,6 +1331,21 @@ export default function App() {
           }
           return;
         }
+        return;
+      }
+
+      if (
+        offlineCopy &&
+        (song.isOfflineSaved || !isOnline || programMode === 'offline' || !song.fullAudioUrl)
+      ) {
+        await handlePlaySavedSong(offlineCopy);
+        return;
+      }
+
+      if (!isOnline || programMode === 'offline') {
+        setSongsError(
+          'Online streaming sirf Online Program mein network ke saath chalti hai. Bina internet chalane ke liye Saved Songs section se bajayein.'
+        );
         return;
       }
 
@@ -600,7 +1362,12 @@ export default function App() {
           const res = await fetch('/api/songs/resolve-full', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ title: song.title, artist: song.artist }),
+            body: JSON.stringify({
+              title: song.title,
+              artist: song.artist,
+              durationMs: song.durationMs,
+              videoId: song.videoId,
+            }),
           });
           if (res.ok) {
             const data = (await res.json()) as {
@@ -615,11 +1382,11 @@ export default function App() {
               targetSong = {
                 ...song,
                 fullAudioUrl: data.fullAudioUrl || song.fullAudioUrl,
-                videoId: data.videoId || song.videoId,
-                durationText: data.durationText || song.durationText,
-                durationMs: data.durationMs || song.durationMs,
-                youtubeUrl: data.youtubeUrl || song.youtubeUrl,
-                ytMusicUrl: data.ytMusicUrl || song.ytMusicUrl,
+                videoId: song.videoId || data.videoId,
+                durationText: song.durationText || data.durationText,
+                durationMs: song.durationMs || data.durationMs || 0,
+                youtubeUrl: song.youtubeUrl || data.youtubeUrl || '',
+                ytMusicUrl: song.ytMusicUrl || data.ytMusicUrl || '',
               };
               setSongsList((prev) =>
                 prev.map((item) => (item.id === song.id ? targetSong : item))
@@ -668,10 +1435,15 @@ export default function App() {
       activeSong,
       ensureAudioElementAndBooster,
       forceYoutubeMaxVolume,
+      handlePlaySavedSong,
       isAudioPlaying,
+      isOnline,
       postYoutubeCommand,
       preferVideoMode,
+      programMode,
+      savedSongs,
       startBoostedAudioPlayback,
+      unlockAudioContextSync,
     ]
   );
 
@@ -681,54 +1453,71 @@ export default function App() {
       audioRef.current.pause();
       audioRef.current.currentTime = 0;
     }
+    revokeActiveBlobUrl();
     setActiveSong(null);
     setPreferVideoMode(false);
     setIsAudioPlaying(false);
     setAudioCurrentTime(0);
-  }, [postYoutubeCommand]);
+  }, [postYoutubeCommand, revokeActiveBlobUrl]);
 
   useEffect(() => {
     return () => {
       if (audioRef.current) {
         audioRef.current.pause();
       }
+      revokeActiveBlobUrl();
     };
-  }, []);
+  }, [revokeActiveBlobUrl]);
 
-  const searchSongsForPanel = useCallback(async (q: string) => {
-    const trimmed = q.trim();
-    if (!trimmed) return;
-    if (containsBlockedContent(trimmed)) {
-      setSongsError(BLOCKED_CONTENT_MESSAGE);
-      setSongsList([]);
-      return;
-    }
-    setIsSearchingSongs(true);
-    setSongsError('');
-    setSongsQuery(trimmed);
-    try {
-      const res = await fetch('/api/songs/search', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ query: trimmed }),
-      });
-      const data = await res.json();
-      if (!res.ok || data.error) {
-        throw new Error(data.error || 'Song search mein dikkat aa gayi.');
+  const searchSongsForPanel = useCallback(
+    async (q: string) => {
+      const trimmed = q.trim();
+      if (!trimmed) return;
+      if (programMode === 'offline') {
+        setSongsError(
+          'Offline Program abhi active hai — upar Saved Songs bina network sunein, ya naya online song search karne ke liye Online Program chunein.'
+        );
+        return;
       }
-      setSongsQuery(String(data.query || trimmed));
-      setSongsList(Array.isArray(data.songs) ? data.songs : []);
-      setSongsLinks({
-        youtubeSearchUrl: String(data.youtubeSearchUrl || ''),
-        spotifySearchUrl: String(data.spotifySearchUrl || ''),
-        ytMusicSearchUrl: String(data.ytMusicSearchUrl || ''),
-      });
-    } catch (err) {
-      setSongsError(err instanceof Error ? err.message : 'Song search mein dikkat aa gayi.');
-    } finally {
-      setIsSearchingSongs(false);
-    }
-  }, []);
+      if (!isOnline) {
+        setSongsError(
+          'Online Program sirf network se chalta hai. Abhi internet band hai — bina internet Saved Songs chalane ke liye Offline Program chunein.'
+        );
+        return;
+      }
+      if (containsBlockedContent(trimmed)) {
+        setSongsError(BLOCKED_CONTENT_MESSAGE);
+        setSongsList([]);
+        return;
+      }
+      setIsSearchingSongs(true);
+      setSongsError('');
+      setSongsQuery(trimmed);
+      try {
+        const res = await fetch('/api/songs/search', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ query: trimmed }),
+        });
+        const data = await res.json();
+        if (!res.ok || data.error) {
+          throw new Error(data.error || 'Song search mein dikkat aa gayi.');
+        }
+        setSongsQuery(String(data.query || trimmed));
+        setSongsList(Array.isArray(data.songs) ? data.songs : []);
+        setSongsLinks({
+          youtubeSearchUrl: String(data.youtubeSearchUrl || ''),
+          spotifySearchUrl: String(data.spotifySearchUrl || ''),
+          ytMusicSearchUrl: String(data.ytMusicSearchUrl || ''),
+        });
+      } catch (err) {
+        setSongsError(err instanceof Error ? err.message : 'Song search mein dikkat aa gayi.');
+      } finally {
+        setIsSearchingSongs(false);
+      }
+    },
+    [isOnline, programMode]
+  );
 
   // Sync notes to localStorage
   useEffect(() => {
@@ -916,6 +1705,20 @@ export default function App() {
     loadPhotoFile(file, activeView === 'chat');
   };
 
+  const handleLoadDataUrlToPhotoStudio = useCallback((dataUrl: string, fileName: string) => {
+    const img = new Image();
+    img.onload = () => {
+      setPhotoElement(img);
+      setPhotoName(fileName || `live-camera-${Date.now()}.png`);
+      setPhotoState(DEFAULT_PHOTO_STATE);
+      setPhotoHistory([]);
+      setIsEditingPhotoInChat(false);
+      setLastPhotoReply('Live Camera photo taiyaar hai! Yahan AI ya sliders se edit karein 🎨');
+      setActiveView('photo');
+    };
+    img.src = dataUrl;
+  }, []);
+
   const handleUpdatePhotoState = useCallback(
     (next: PhotoEditState, recordUndo = false) => {
       if (recordUndo) {
@@ -960,6 +1763,16 @@ export default function App() {
           appendMessage('bot', 'Pehle koi photo upload kijiye, tab main edit kar paunga 🖼️', {
             action: { type: 'photo-trigger' },
           });
+        }
+        return;
+      }
+
+      if (programMode === 'offline' || !isOnline) {
+        const msg =
+          'AI Voice Photo Edit Online Program mein network se chalta hai 📡 Bina internet aap Photo Studio ke saare Sliders, Presets, Rotate, Flip aur Text Watermark offline use karke PNG download kar sakte hain!';
+        setLastPhotoReply(msg);
+        if (postResultToChat) {
+          appendMessage('bot', msg);
         }
         return;
       }
@@ -1032,17 +1845,40 @@ export default function App() {
         setIsAiEditingPhoto(false);
       }
     },
-    [photoElement, photoState, photoName, appendMessage, autoSpeak, speechLang]
+    [photoElement, photoState, photoName, appendMessage, autoSpeak, speechLang, programMode, isOnline]
   );
 
-  // Streaming AI Chat call to /api/chat
+  // Streaming AI Chat call to /api/chat (with strict Online vs Offline Program routing)
   const askAI = useCallback(
     async (prompt: string, mode: 'chat' | 'article', shouldSpeakBack: boolean) => {
       if (isBusy) {
         appendMessage('bot', 'Ruko, pehla jawab pura ho raha hai.');
         return;
       }
+
+      if (programMode === 'offline' || !isOnline) {
+        const reply = buildOfflineAssistantReply(prompt, savedSongs);
+        appendMessage('bot', reply.text, { speak: shouldSpeakBack });
+        setChatGuideState({
+          status: 'found',
+          message: !isOnline
+            ? 'Network off hai — Offline Assistant se turant jawab!'
+            : 'Haan, yeh lo aapka jawab (Offline Mode)!',
+        });
+        if (reply.playSavedSong) {
+          handlePlaySavedSong(reply.playSavedSong);
+        }
+        if (reply.switchView) {
+          setActiveView(reply.switchView);
+        }
+        return;
+      }
+
       setIsBusy(true);
+      setChatGuideState({
+        status: 'loading',
+        message: 'Aapka sawal dhundh raha hu... thoda ruko!',
+      });
 
       const historyPayload = messages
         .filter((m) => !m.isError && m.text.trim())
@@ -1071,12 +1907,39 @@ export default function App() {
         const response = await fetch('/api/chat', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
+          redirect: 'manual',
           body: JSON.stringify({
             messages: historyPayload,
             notes: notes.map((n) => n.text),
             mode,
           }),
         });
+
+        const respCt = (response.headers.get('content-type') || '').toLowerCase();
+        if (response.type === 'opaqueredirect' || response.redirected || respCt.includes('text/html')) {
+          setBackendAlive(false);
+          const offlineFallback = buildOfflineAssistantReply(prompt, savedSongs);
+          setMessages((prev) =>
+            prev.map((m) =>
+              m.id === botMsgId
+                ? {
+                    ...m,
+                    text: `${offlineFallback.text}\n\n_(Online AI server abhi sleep mode mein hai — upar se **Offline Program** chalu karke sabhi local tools turant chalayein, ya editor/published link se connect karein.)_`,
+                    isError: false,
+                    isStreaming: false,
+                  }
+                : m
+            )
+          );
+          if (offlineFallback.switchView) {
+            setActiveView(offlineFallback.switchView);
+          }
+          setChatGuideState({
+            status: 'found',
+            message: 'App instant open hai! Offline Assistant ne jawab de diya.',
+          });
+          return;
+        }
 
         if (!response.ok || !response.body) {
           let errMsg = 'Server se jawab nahi mil paya.';
@@ -1088,6 +1951,7 @@ export default function App() {
           }
           throw new Error(errMsg);
         }
+        setBackendAlive(true);
 
         const reader = response.body.getReader();
         const decoder = new TextDecoder();
@@ -1152,6 +2016,23 @@ export default function App() {
         if ((shouldSpeakBack || autoSpeak) && fullText) {
           speakText(fullText, speechLang);
         }
+        const looksUnknown =
+          isBlockedReply ||
+          !fullText.trim() ||
+          /^(maaf kijiye[^.!\n]*(?:malum|pata|samajh)\s+nahi|sorry\s*,?\s*main\s+sawal\s+nahi\s+samjha|mujhe\s+(?:iska\s+)?(?:malum|pata)\s+nahi)/i.test(
+            fullText.trim()
+          );
+        setChatGuideState(
+          looksUnknown
+            ? {
+                status: 'sorry',
+                message: 'Sorry, mujhe iska malum nahi... thoda saaf likh kar poocho!',
+              }
+            : {
+                status: 'found',
+                message: 'Haan, yeh raha aapka sawal ka jawab!',
+              }
+        );
       } catch (err) {
         const message =
           err instanceof Error
@@ -1164,11 +2045,26 @@ export default function App() {
               : m
           )
         );
+        setChatGuideState({
+          status: 'sorry',
+          message: 'Sorry, iska jawab abhi nahi mil paya!',
+        });
       } finally {
         setIsBusy(false);
       }
     },
-    [isBusy, messages, notes, appendMessage, autoSpeak, speechLang]
+    [
+      isBusy,
+      messages,
+      notes,
+      appendMessage,
+      autoSpeak,
+      speechLang,
+      programMode,
+      isOnline,
+      savedSongs,
+      handlePlaySavedSong,
+    ]
   );
 
   // Main Command Handler
@@ -1185,6 +2081,7 @@ export default function App() {
         setActiveSessionId(createId());
         setMessages([]);
         setIsEditingPhotoInChat(false);
+        setChatGuideState({ status: 'idle' });
         setActiveView('chat');
         appendMessage('bot', 'Nayi chat shuru ho gayi hai 😊 Purani chat history mein safe hai. Bataiye main aapki kya madad karu?', {
           speak: fromVoice,
@@ -1201,6 +2098,10 @@ export default function App() {
             isError: true,
             speak: fromVoice,
           });
+          setChatGuideState({
+            status: 'sorry',
+            message: 'Sorry, main is vishay par madad nahi kar sakta.',
+          });
           break;
         }
 
@@ -1210,11 +2111,51 @@ export default function App() {
             'Sorry main sawal nahi samjha 🤔 Thoda aur saaf bol ya likh kar batao, main zaroor madad karunga!',
             { speak: fromVoice }
           );
+          setChatGuideState({
+            status: 'sorry',
+            message: 'Sorry, mujhe yeh samajh nahi aaya — thoda saaf likho!',
+          });
           break;
         }
 
         case 'song_search': {
+          if (programMode === 'offline' || !isOnline) {
+            const reply = buildOfflineAssistantReply(trimmed, savedSongs);
+            if (programMode === 'offline' || reply.playSavedSong) {
+              const prefix =
+                programMode === 'online' && !isOnline && reply.playSavedSong
+                  ? 'Network band hai — isliye aapke Saved Offline Library se chala raha hu 🎵\n\n'
+                  : '';
+              appendMessage('bot', `${prefix}${reply.text}`, { speak: fromVoice });
+              setChatGuideState(
+                reply.playSavedSong
+                  ? { status: 'found', message: 'Haan, yeh lo aapka saved gana!' }
+                  : { status: 'sorry', message: 'Sorry, yeh gana Saved Library mein nahi mila!' }
+              );
+              if (reply.playSavedSong) {
+                handlePlaySavedSong(reply.playSavedSong);
+              }
+              if (reply.switchView) {
+                setActiveView(reply.switchView);
+              }
+              break;
+            }
+            appendMessage(
+              'bot',
+              'Abhi internet band hai 📡 Online World Song Search network se chalta hai. Saved Songs bina internet chalane ke liye Songs tab kholein ya Offline Program chunein.',
+              { isError: true, speak: fromVoice }
+            );
+            setChatGuideState({
+              status: 'sorry',
+              message: 'Sorry, online gana search ke liye internet zaroori hai!',
+            });
+            break;
+          }
           const loadingId = createId();
+          setChatGuideState({
+            status: 'loading',
+            message: 'Gana dhundh raha hu... thoda intezar karo!',
+          });
           setMessages((prev) => [
             ...prev,
             {
@@ -1261,6 +2202,11 @@ export default function App() {
                   : m
               )
             );
+            setChatGuideState(
+              foundSongs.length > 0
+                ? { status: 'found', message: 'Haan, yeh lo aapka sawal aur gane!' }
+                : { status: 'sorry', message: 'Sorry, direct gana nahi mila — neeche links check karo!' }
+            );
             if (fromVoice || autoSpeak) {
               speakText(replyText, speechLang);
             }
@@ -1274,12 +2220,36 @@ export default function App() {
                   : m
               )
             );
+            setChatGuideState({
+              status: 'sorry',
+              message: 'Sorry, gana search nahi ho paya!',
+            });
           }
+          break;
+        }
+
+        case 'ai_song_open': {
+          setAiSongPrefill({
+            id: Date.now(),
+            referenceSong: intent.referenceSong || 'Kesariya',
+            topic: intent.topic,
+            autoGenerate: intent.autoGenerate,
+          });
+          setActiveView('songs');
+          setChatGuideState({ status: 'found', message: 'Haan, yeh raha AI Song Maker!' });
+          appendMessage(
+            'bot',
+            intent.autoGenerate && intent.topic
+              ? `**AI Song Maker (Suno Style)** khol diya hai 🎹 **"${intent.referenceSong || 'Bollywood Tune'}"** ki tune & music style par **"${intent.topic}"** ka naya gana banaya ja raha hai!`
+              : '**AI Song Maker (Suno Style)** khol diya hai 🎹 Yahan kisi bhi gane ki tune aur apna topic daalkar naya AI gana banayein aur Offline Save karein!',
+            { speak: fromVoice }
+          );
           break;
         }
 
         case 'ml_open': {
           setActiveView('ml');
+          setChatGuideState({ status: 'found', message: 'Haan, yeh raha ML Lab!' });
           appendMessage(
             'bot',
             'Machine Learning Lab khol diya hai 🧠 Yahan aap Neural Networks, Regression, K-Means Clustering, CSV AutoML, Q-Learning RL, Computer Vision aur NLP sab live chala sakte hain!',
@@ -1288,8 +2258,43 @@ export default function App() {
           break;
         }
 
+        case 'studio_open': {
+          setStudioPrefill({
+            id: Date.now(),
+            tool: intent.tool,
+            topic: intent.topic,
+            autoGenerate: intent.autoGenerate,
+            khutbahType: intent.khutbahType,
+          });
+          setActiveView('studio');
+          const toolHumanName =
+            intent.tool === 'khutbah'
+              ? 'Islamic Khutbah Studio'
+              : intent.tool === 'question_paper'
+                ? 'Question Paper Maker'
+                : intent.tool === 'thesis'
+                  ? 'Thesis Writer'
+                  : intent.tool === 'project_analyze'
+                    ? 'Project Analyzer'
+                    : intent.tool === 'book'
+                      ? 'Book Creator'
+                      : 'Paper & Book Studio';
+          setChatGuideState({ status: 'found', message: `Haan, yeh raha ${toolHumanName}!` });
+          appendMessage(
+            'bot',
+            intent.tool === 'khutbah'
+              ? `**Islamic Khutbah Studio** khol diya hai 🌙${intent.topic ? ` "${intent.topic}" par` : ''} Quran Ayat aur Sahih Hadith ke saath Arabic Khutbah taiyaar kiya ja raha hai (Hijri mahine aur din ke mutabiq).`
+              : intent.autoGenerate && intent.topic
+                ? `**${toolHumanName}** khol diya hai aur "${intent.topic}" par kaam shuru kar diya hai 📚 Banane ke baad aap ise Word (.doc), .TXT, Print/PDF ya Offline Drafts mein save kar sakte hain.`
+                : `**${toolHumanName}** khol diya hai 📚 Yahan aap Question Paper, Thesis, Project Analyze, Poori Book, Assignment/Lab Report aur PPT outline bana sakte hain.`,
+            { speak: fromVoice }
+          );
+          break;
+        }
+
         case 'owner_open': {
           setActiveView('owner');
+          setChatGuideState({ status: 'found', message: 'Haan, yeh raha Mere Paas (Owner Console)!' });
           appendMessage(
             'bot',
             'Mere Paas (Owner Console) khol diya hai 🔐 onlyone121121@gmail.com par 6-digit code bhejkar verify karein aur app usage analytics dekhein.',
@@ -1298,8 +2303,164 @@ export default function App() {
           break;
         }
 
+        case 'game_open': {
+          setActiveView('game');
+          setChatGuideState({ status: 'found', message: 'Chalo jang par! Fort Conquest khol diya hai!' });
+          appendMessage(
+            'bot',
+            '**Fort Conquest: 200 Kills War** khol diya hai ⚔️🐎 Blue vs Red team ki live animated jang khelein — Talwar (`1`), Teer-Kaman (`2`), Haath (`3`) aur War Horse (`H`) use karein. Har warrior kill hone ke baad fort gate se dubara zinda hoga jab tak koi team 200 Kills na poora kar le!',
+            { speak: fromVoice }
+          );
+          break;
+        }
+
+        case 'alfiyyah_open': {
+          setAlfiyyahPrefill({
+            id: Date.now(),
+            query: intent.query,
+            part: intent.part,
+            pageNumber: intent.pageNumber,
+            autoTeach: intent.autoTeach,
+          });
+          setActiveView('alfiyyah');
+          setChatGuideState({
+            status: 'found',
+            message: 'Alfiyyah Exam Ustad khol diya hai! Aao Sharh Ibn ‘Aqil padhte hain.',
+          });
+          appendMessage(
+            'bot',
+            '**Alfiyyah Exam Ustad (Sharh Ibn ‘Aqil Jild 1–4)** khol diya hai 📖✨ Apne 4 hisson ki asli PDF kitab se kisi bhi she‘r, shahid ya safha (page) ko kholein, exam ke liye mukammal dars payein aur **"Shakk Duur Karo"** se har sawal clear karein!',
+            { speak: fromVoice }
+          );
+          break;
+        }
+
+        case 'film_open': {
+          setFilmPrefill({
+            id: Date.now(),
+            story: intent.story,
+            openTab: intent.openTab,
+            autoGenerate: intent.autoGenerate,
+          });
+          setActiveView('film');
+          setChatGuideState({
+            status: 'found',
+            message:
+              intent.openTab === 'camera'
+                ? 'Live Camera & Photo FX Studio khol diya hai!'
+                : 'Animated Film Studio khol diya hai! Chaliye kahani ko film banate hain.',
+          });
+          appendMessage(
+            'bot',
+            intent.openTab === 'camera'
+              ? '**Live Camera & Photo FX Studio** khol diya hai 📸✨ Real-time studio filters, AR effects, video recording aur 1-click AI Photo Edit use karein!'
+              : '**Animated Film & Live Camera Studio** khol diya hai 🎬✨ Apni kahani ko characters, 2.5D/3D scenes, voice acting aur cinema music ke saath poori animated video (`.webm`) mein badlein!',
+            { speak: fromVoice }
+          );
+          break;
+        }
+
+        case 'video_editor_open': {
+          setVideoEditorPrefill({
+            id: Date.now(),
+            initialCommand: intent.initialCommand,
+          });
+          setActiveView('video_editor');
+          setChatGuideState({
+            status: 'found',
+            message: 'Video Editor Pro Studio khol diya hai! Chaliye timeline par editing shuru karte hain.',
+          });
+          appendMessage(
+            'bot',
+            '**Video Editor Pro** khol diya hai 🎞️✂️ Yahan aapko Multi-Track Timeline (V2 Overlay, V1 Video, T1 Titles/Subtitles, A1 Audio), Trim/Split/Reverse/Freeze, Keyframes, Color LUTs & RGB Scope, Chroma Key Green Screen, Mic Voiceover, AI Copilot aur Full `.webm` Export sab milta hai!',
+            { speak: fromVoice }
+          );
+          break;
+        }
+
+        case 'ppt_open': {
+          setPptPrefill({
+            id: Date.now(),
+            instruction: intent.instruction,
+            slideCount: intent.slideCount,
+            language: intent.language,
+            autoGenerate: intent.autoGenerate,
+            initialAction: intent.initialAction,
+            initialDeck:
+              !intent.autoGenerate && (intent.initialAction === 'present' || intent.initialAction === 'share')
+                ? loadSavedPptDecks()[0]
+                : undefined,
+          });
+          setActiveView('ppt');
+          setChatGuideState({
+            status: 'found',
+            message: intent.autoGenerate
+              ? 'Slideshow & PPT Studio khol diya hai — aapke instruction ke mutabiq PPT bana raha hu!'
+              : 'Slideshow & PPT Studio khol diya hai! Apna command likhkar PPT banayein.',
+          });
+          appendMessage(
+            'bot',
+            intent.autoGenerate
+              ? `**Slideshow & PPT Studio** khol diya hai 📊✨ Aapke command ke mutabiq${intent.slideCount ? ` **${intent.slideCount} slides** ki` : ''} PPT taiyar ho rahi hai — aap ise command se edit, full-screen present aur \`.pptx\` mein download kar sakte hain!`
+              : '**Slideshow & PPT Studio** khol diya hai 📊✨ Apna topic, slide count aur instruction likhkar poori presentation banayein, slideshow chalayein aur `.pptx` ya PDF download karein!',
+            { speak: fromVoice }
+          );
+          break;
+        }
+
+        case 'reminder_open': {
+          setReminderPrefill({ id: Date.now(), action: 'open' });
+          setChatGuideState({
+            status: 'found',
+            message: 'Kaam Reminders khol diya hai! Yahan apna kaam aur alarm time set karein.',
+          });
+          appendMessage(
+            'bot',
+            '**Kaam Reminders** side panel khol diya hai. Apna kaam aur time dalein — time se pehle side mein *"Tumhe [kaam] karna hai"* message dikhega, aur time hote hi alarm ke saath *"Kya tumne [kaam] kiya?"* poochha jayega.',
+            { speak: fromVoice }
+          );
+          break;
+        }
+
+        case 'reminder_add': {
+          const canAutoSave = Boolean(intent.title && intent.dueAtMs);
+          setReminderPrefill({
+            id: Date.now(),
+            action: 'add',
+            title: intent.title,
+            dueAtMs: intent.dueAtMs,
+            repeat: intent.repeat,
+            autoSave: canAutoSave,
+          });
+          if (canAutoSave && intent.dueAtMs) {
+            const whenStr = formatReminderTime(intent.dueAtMs, Date.now());
+            const preMsg = getPreTimeMessage(intent.title);
+            setChatGuideState({
+              status: 'found',
+              message: `Reminder set! ${preMsg} (${whenStr}).`,
+            });
+            appendMessage(
+              'bot',
+              `Reminder set kar diya hai: **${preMsg}** (${whenStr}). Side mein message dikhta rahega, aur time hote hi alarm bajkar poochhega: *"Kya tumne "${intent.title}" kiya?"*`,
+              { speak: fromVoice }
+            );
+          } else {
+            setChatGuideState({
+              status: 'found',
+              message: 'Reminder form bhar diya hai — bas kaam ya time confirm karein!',
+            });
+            appendMessage(
+              'bot',
+              'Side mein **Kaam Reminders** khol diya hai. Bas kaam ka naam aur sahi time check karke **Reminder Set Karein** dabayein.',
+              { speak: fromVoice }
+            );
+          }
+          break;
+        }
+
         case 'install_app': {
           setInstallModalOpen(true);
+          setChatGuideState({ status: 'found', message: 'Haan, yeh rahi App Install window!' });
           appendMessage(
             'bot',
             'Smart Zone ko Windows 11 ya Mobile par ek asli standalone App ke roop mein install karne ki window khol di hai 💻📱',
@@ -1310,6 +2471,7 @@ export default function App() {
 
         case 'download_chat': {
           if (messages.length === 0) {
+            setChatGuideState({ status: 'sorry', message: 'Sorry, abhi koi chat history nahi hai!' });
             appendMessage('bot', 'Abhi download karne ke liye koi chat messages nahi hain.', {
               speak: fromVoice,
             });
@@ -1326,6 +2488,7 @@ export default function App() {
             a.click();
             document.body.removeChild(a);
             URL.revokeObjectURL(url);
+            setChatGuideState({ status: 'found', message: 'Haan, yeh lo aapki chat file download ho rahi hai!' });
             appendMessage('bot', 'Aapki chat history `.txt` file ke roop mein download ho rahi hai 💾', {
               speak: fromVoice,
             });
@@ -1334,6 +2497,7 @@ export default function App() {
         }
 
         case 'folder': {
+          setChatGuideState({ status: 'found', message: 'Haan, yeh raha folder kholne ka button!' });
           appendMessage('bot', 'Folder kholne ke liye neeche button dabao 📁', {
             action: { type: 'folder-trigger' },
             speak: fromVoice,
@@ -1343,6 +2507,7 @@ export default function App() {
 
         case 'clear_notes': {
           setNotes([]);
+          setChatGuideState({ status: 'found', message: 'Haan, saari yaadein saaf kar di hain!' });
           appendMessage('bot', 'Maine saari saved notes aur yaadein saaf kar di hain 🧹', {
             speak: fromVoice,
           });
@@ -1351,6 +2516,7 @@ export default function App() {
 
         case 'add_note': {
           if (!intent.noteText) {
+            setChatGuideState({ status: 'sorry', message: 'Sorry, kya yaad rakhna hai woh clear likho!' });
             appendMessage(
               'bot',
               'Kya yaad rakhna hai? Jaise bolo: "yaad rakho kal 5 baje padhai" 📝',
@@ -1368,6 +2534,7 @@ export default function App() {
               }),
             };
             setNotes((prev) => [newItem, ...prev]);
+            setChatGuideState({ status: 'found', message: 'Haan, yeh aapki baat yaad rakh li!' });
             appendMessage('bot', `Theek hai, yaad rakh liya: "${intent.noteText}" 👍`, {
               speak: fromVoice,
             });
@@ -1377,6 +2544,7 @@ export default function App() {
 
         case 'list_notes': {
           if (notes.length === 0) {
+            setChatGuideState({ status: 'sorry', message: 'Sorry, abhi koi note save nahi hai!' });
             appendMessage(
               'bot',
               'Abhi kuch bhi saved nahi hai 🤔 Kuch yaad rakhwane ke liye bolo "yaad rakho ...".',
@@ -1384,6 +2552,7 @@ export default function App() {
             );
           } else {
             const formatted = notes.map((n, i) => `${i + 1}. ${n.text}`).join('\n');
+            setChatGuideState({ status: 'found', message: 'Haan, yeh rahi aapki saari yaadein!' });
             appendMessage('bot', `Mujhe ye sab yaad hai:\n${formatted}`, {
               speak: fromVoice,
             });
@@ -1396,6 +2565,7 @@ export default function App() {
             hour: '2-digit',
             minute: '2-digit',
           });
+          setChatGuideState({ status: 'found', message: `Haan, yeh raha aapka sawal — abhi ${timeStr} baje hain!` });
           appendMessage('bot', `Abhi samay hai ${timeStr} 🕒`, { speak: fromVoice });
           break;
         }
@@ -1407,11 +2577,13 @@ export default function App() {
             month: 'long',
             year: 'numeric',
           });
+          setChatGuideState({ status: 'found', message: 'Haan, yeh rahi aaj ki tarikh!' });
           appendMessage('bot', `Aaj ki tarikh hai ${dateStr} 📅`, { speak: fromVoice });
           break;
         }
 
         case 'greeting': {
+          setChatGuideState({ status: 'found', message: 'Haan, boliye main kaise madad karu?' });
           appendMessage('bot', 'Hello! 😊 Bataiye aaj main aapki kya madad karu?', {
             speak: fromVoice,
           });
@@ -1419,6 +2591,7 @@ export default function App() {
         }
 
         case 'photo_start': {
+          setChatGuideState({ status: 'found', message: 'Haan, yeh lo photo choose karne ka option!' });
           appendMessage(
             'bot',
             'Photo edit karne ke liye neeche se apni photo chuno 🖼️ Phir aap bolkar ya Photo Studio mein live edit kar sakte hain.',
@@ -1432,6 +2605,7 @@ export default function App() {
 
         case 'photo_exit': {
           setIsEditingPhotoInChat(false);
+          setChatGuideState({ status: 'found', message: 'Haan, photo edit mode band kar diya!' });
           appendMessage('bot', 'Edit mode band ho gaya 👍 Ab aap normal chat kar sakte hain.', {
             speak: fromVoice,
           });
@@ -1441,10 +2615,12 @@ export default function App() {
         case 'photo_save': {
           if (photoElement) {
             handleDownloadPhoto();
+            setChatGuideState({ status: 'found', message: 'Haan, yeh lo aapki edited photo download ho rahi hai!' });
             appendMessage('bot', 'Aapki edited photo download ho rahi hai 💾', {
               speak: fromVoice,
             });
           } else {
+            setChatGuideState({ status: 'sorry', message: 'Sorry, pehle koi photo choose karo!' });
             appendMessage('bot', 'Abhi koi photo upload nahi hai. Pehle photo chuno 🖼️', {
               action: { type: 'photo-trigger' },
               speak: fromVoice,
@@ -1454,11 +2630,14 @@ export default function App() {
         }
 
         case 'photo_edit': {
+          setChatGuideState({ status: 'loading', message: 'Photo edit kar raha hu... idhar-udhar dekhte raho!' });
           await runAiPhotoEdit(intent.instruction, true);
+          setChatGuideState({ status: 'found', message: 'Haan, yeh lo aapki photo ready hai!' });
           break;
         }
 
         case 'open_url': {
+          setChatGuideState({ status: 'found', message: 'Haan, yeh raha aapka link!' });
           appendMessage('bot', intent.replyText, {
             action: {
               type: 'link',
@@ -1493,13 +2672,108 @@ export default function App() {
       askAI,
       autoSpeak,
       speechLang,
+      programMode,
+      isOnline,
+      savedSongs,
+      handlePlaySavedSong,
     ]
   );
 
-  // Voice Recognition Toggle
+  // Voice Recognition Toggle (Web Speech + Gemini Audio Transcribe fallback so voice chatting never fails)
+  const startAudioRecordingFallback = useCallback(
+    async (target: 'chat' | 'photo' | 'songs') => {
+      if (
+        typeof navigator === 'undefined' ||
+        !navigator.mediaDevices?.getUserMedia ||
+        typeof MediaRecorder === 'undefined'
+      ) {
+        setVoiceNotice(
+          'Aapke browser mein microphone voice input available nahi hai. Kripya type karein.'
+        );
+        return;
+      }
+      try {
+        const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        const recorder = new MediaRecorder(stream);
+        audioChunksRef.current = [];
+        mediaRecorderRef.current = recorder;
+        setVoiceTarget(target);
+        setIsListening(true);
+        setVoiceNotice('Awaaz sun raha hu... bolne ke baad Mic dubara dabayein.');
+
+        recorder.ondataavailable = (ev) => {
+          if (ev.data && ev.data.size > 0) {
+            audioChunksRef.current.push(ev.data);
+          }
+        };
+
+        recorder.onstop = async () => {
+          stream.getTracks().forEach((t) => t.stop());
+          mediaRecorderRef.current = null;
+          setIsListening(false);
+          const blob = new Blob(audioChunksRef.current, { type: recorder.mimeType || 'audio/webm' });
+          audioChunksRef.current = [];
+          if (blob.size < 250) {
+            setVoiceNotice('Koi awaaz record nahi hui. Dobara mic dabakar bolein.');
+            return;
+          }
+          setVoiceNotice('Awaaz samajh raha hu...');
+          try {
+            const dataUrl = await new Promise<string>((resolve, reject) => {
+              const reader = new FileReader();
+              reader.onload = () => resolve(String(reader.result || ''));
+              reader.onerror = () => reject(new Error('Audio read error'));
+              reader.readAsDataURL(blob);
+            });
+            const res = await fetch('/api/voice-transcribe', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                audioBase64: dataUrl,
+                mimeType: blob.type || 'audio/webm',
+              }),
+            });
+            const data = await res.json();
+            if (!res.ok) {
+              throw new Error(data.error || 'Voice transcribe fail ho gaya.');
+            }
+            const spoken = String(data.transcript || '').trim();
+            setVoiceNotice('');
+            if (!spoken) {
+              setVoiceNotice('Awaaz saaf nahi aayi. Dobara mic dabakar bolein.');
+              return;
+            }
+            if (target === 'photo') {
+              runAiPhotoEdit(spoken, false);
+            } else if (target === 'songs') {
+              searchSongsForPanel(spoken);
+            } else {
+              setInputText('');
+              handleCommand(spoken, true);
+            }
+          } catch (err) {
+            setVoiceNotice(
+              err instanceof Error ? err.message : 'Voice samajhne mein dikkat aayi.'
+            );
+          }
+        };
+
+        recorder.start();
+      } catch {
+        setIsListening(false);
+        setVoiceNotice('Microphone ki permission nahi mili. Browser settings mein mic allow karein.');
+      }
+    },
+    [handleCommand, runAiPhotoEdit, searchSongsForPanel]
+  );
+
   const toggleListening = useCallback(
     (target: 'chat' | 'photo' | 'songs' = 'chat') => {
       setVoiceNotice('');
+      if (isListening && mediaRecorderRef.current) {
+        mediaRecorderRef.current.stop();
+        return;
+      }
       if (isListening && recognizerRef.current) {
         recognizerRef.current.stop();
         setIsListening(false);
@@ -1508,9 +2782,13 @@ export default function App() {
 
       const recognizer = createSpeechRecognizer();
       if (!recognizer) {
-        setVoiceNotice(
-          'Aapke browser mein voice recognition support nahi hai. Chrome ya Edge try karein, ya neeche type karein.'
-        );
+        if (isOnline && programMode === 'online') {
+          void startAudioRecordingFallback(target);
+        } else {
+          setVoiceNotice(
+            'Is browser mein offline voice support nahi hai. Chrome ya Edge use karein ya neeche type karein.'
+          );
+        }
         return;
       }
 
@@ -1522,8 +2800,10 @@ export default function App() {
 
       setVoiceTarget(target);
       voiceTriggeredRef.current = true;
+      latestVoiceTranscriptRef.current = '';
 
       let finalTranscript = '';
+      let fallbackTriggered = false;
 
       recognizer.onstart = () => {
         setIsListening(true);
@@ -1540,13 +2820,25 @@ export default function App() {
             interim += text;
           }
         }
+        const combined = (finalTranscript + interim).trim();
+        latestVoiceTranscriptRef.current = combined;
         if (target === 'chat') {
-          setInputText((finalTranscript + interim).trim());
+          setInputText(combined);
         }
       };
 
       recognizer.onerror = (event) => {
         setIsListening(false);
+        if (
+          (event.error === 'network' || event.error === 'service-not-allowed' || event.error === 'language-not-supported') &&
+          isOnline &&
+          programMode === 'online'
+        ) {
+          fallbackTriggered = true;
+          latestVoiceTranscriptRef.current = '';
+          void startAudioRecordingFallback(target);
+          return;
+        }
         if (event.error === 'not-allowed') {
           setVoiceNotice('Microphone ki permission nahi mili. Browser settings mein mic allow karein.');
         } else if (event.error === 'no-speech') {
@@ -1557,8 +2849,10 @@ export default function App() {
       };
 
       recognizer.onend = () => {
+        if (fallbackTriggered) return;
         setIsListening(false);
-        const spoken = finalTranscript.trim();
+        const spoken = (finalTranscript.trim() || latestVoiceTranscriptRef.current).trim();
+        latestVoiceTranscriptRef.current = '';
         if (spoken) {
           if (target === 'photo') {
             runAiPhotoEdit(spoken, false);
@@ -1578,7 +2872,16 @@ export default function App() {
         setIsListening(false);
       }
     },
-    [isListening, speechLang, handleCommand, runAiPhotoEdit, searchSongsForPanel]
+    [
+      isListening,
+      speechLang,
+      isOnline,
+      programMode,
+      handleCommand,
+      runAiPhotoEdit,
+      searchSongsForPanel,
+      startAudioRecordingFallback,
+    ]
   );
 
   const handleFormSubmit = (e: React.FormEvent) => {
@@ -1590,8 +2893,52 @@ export default function App() {
   };
 
   const handleChipClick = (chip: QuickChip) => {
+    if (chip.isPpt) {
+      setActiveView('ppt');
+      return;
+    }
+    if (chip.isVideoEditor) {
+      setActiveView('video_editor');
+      return;
+    }
+    if (chip.isFilm) {
+      setActiveView('film');
+      return;
+    }
+    if (chip.isAlfiyyah) {
+      setActiveView('alfiyyah');
+      return;
+    }
+    if (chip.isAiSong) {
+      setAiSongPrefill({
+        id: Date.now(),
+        referenceSong: 'Kesariya',
+        topic: '',
+        autoGenerate: false,
+      });
+      setActiveView('songs');
+      return;
+    }
+    if (chip.isKhutbah) {
+      setStudioPrefill({
+        id: Date.now(),
+        tool: 'khutbah',
+        topic: '',
+        autoGenerate: false,
+      });
+      setActiveView('studio');
+      return;
+    }
+    if (chip.isGame) {
+      setActiveView('game');
+      return;
+    }
     if (chip.isML) {
       setActiveView('ml');
+      return;
+    }
+    if (chip.isStudio) {
+      setActiveView('studio');
       return;
     }
     if (chip.isSongs) {
@@ -1671,20 +3018,182 @@ export default function App() {
 
   const navItems: { id: ActiveView; label: string }[] = [
     { id: 'chat', label: 'Chat' },
+    { id: 'ppt', label: 'PPT' },
+    { id: 'video_editor', label: 'Video' },
+    { id: 'film', label: 'Film' },
+    { id: 'alfiyyah', label: 'Alfiyyah' },
+    { id: 'studio', label: 'Studio' },
     { id: 'songs', label: 'Songs' },
+    { id: 'game', label: 'Game' },
     { id: 'ml', label: 'ML Lab' },
-    { id: 'photo', label: 'Photo Studio' },
+    { id: 'photo', label: 'Photo' },
     { id: 'notes', label: 'Yaadein' },
   ];
 
   const SidebarContent = (
     <div className="flex h-full flex-col justify-between gap-4 bg-white px-4 py-5 dark:bg-[#131724]">
       <div className="min-h-0 flex-1 space-y-5 overflow-y-auto pr-0.5">
+        {/* Dual Program Selector: Online Program vs Offline Program */}
+        <div className="rounded-xl border border-[#E5E8F0] bg-[#F6F7FB] p-2.5 dark:border-[#232A3E] dark:bg-[#0B0E17]">
+          <p className="px-1 text-[11px] font-semibold uppercase tracking-wide text-[#525B6D] dark:text-[#94A3B8]">
+            App Program Mode
+          </p>
+          <div className="mt-2 grid grid-cols-2 gap-1.5">
+            <button
+              type="button"
+              onClick={() => handleSwitchProgramMode('online')}
+              className={`inline-flex min-h-[36px] items-center justify-center gap-1.5 rounded-lg px-2 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap ${
+                programMode === 'online'
+                  ? 'bg-[#4338CA] text-white shadow-xs dark:bg-[#6366F1]'
+                  : 'bg-white text-[#334155] hover:text-[#111827] dark:bg-[#131724] dark:text-[#94A3B8] dark:hover:text-white'
+              }`}
+            >
+              <Wifi className="h-3.5 w-3.5 shrink-0" />
+              <span>Online</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => handleSwitchProgramMode('offline')}
+              className={`inline-flex min-h-[36px] items-center justify-center gap-1.5 rounded-lg px-2 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap ${
+                programMode === 'offline'
+                  ? 'bg-[#059669] text-white shadow-xs'
+                  : 'bg-white text-[#334155] hover:text-[#111827] dark:bg-[#131724] dark:text-[#94A3B8] dark:hover:text-white'
+              }`}
+            >
+              <WifiOff className="h-3.5 w-3.5 shrink-0" />
+              <span>Offline</span>
+            </button>
+          </div>
+          <p className="mt-1.5 px-1 text-[11px] leading-snug text-[#525B6D] dark:text-[#94A3B8]">
+            {programMode === 'online'
+              ? 'Online: Sirf network se (Gemini AI, Online World Songs).'
+              : `Offline: Bina network (${savedSongs.length} Saved Songs, ML Lab, Photo, Math).`}
+          </p>
+        </div>
+
         {/* Quick Utilities */}
         <div className="space-y-1.5">
           <p className="px-2.5 text-xs font-medium text-[#525B6D] dark:text-[#94A3B8]">
             Quick Tools
           </p>
+          <button
+            type="button"
+            onClick={() => {
+              setMobileMenuOpen(false);
+              setActiveView('ppt');
+            }}
+            className="flex min-h-[42px] w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-sm font-medium text-[#111827] transition-colors hover:bg-[#F1F3F9] dark:text-[#E2E8F0] dark:hover:bg-[#1C2235]"
+          >
+            <Presentation className="h-4 w-4 text-[#4338CA] dark:text-[#818CF8]" />
+            <span className="truncate">Slideshow &amp; PPT Studio</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setMobileMenuOpen(false);
+              setReminderPrefill({ id: Date.now(), action: 'open' });
+            }}
+            className="flex min-h-[42px] w-full items-center justify-between gap-2 rounded-xl px-3 py-2 text-left text-sm font-medium text-[#111827] transition-colors hover:bg-[#F1F3F9] dark:text-[#E2E8F0] dark:hover:bg-[#1C2235]"
+          >
+            <span className="flex min-w-0 items-center gap-2.5">
+              <Bell className="h-4 w-4 shrink-0 text-[#4338CA] dark:text-[#818CF8]" />
+              <span className="truncate">Kaam Reminders &amp; Alarm</span>
+            </span>
+            {reminderCounts.due > 0 ? (
+              <span className="shrink-0 font-mono text-[11px] font-semibold tabular-nums text-red-600 dark:text-red-400">
+                {reminderCounts.due} alarm
+              </span>
+            ) : reminderCounts.active > 0 ? (
+              <span className="shrink-0 font-mono text-[11px] tabular-nums text-[#64748B] dark:text-[#94A3B8]">
+                {reminderCounts.active}
+              </span>
+            ) : null}
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setMobileMenuOpen(false);
+              setActiveView('video_editor');
+            }}
+            className="flex min-h-[42px] w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-sm font-medium text-[#111827] transition-colors hover:bg-[#F1F3F9] dark:text-[#E2E8F0] dark:hover:bg-[#1C2235]"
+          >
+            <Film className="h-4 w-4 text-[#4338CA] dark:text-[#818CF8]" />
+            <span className="truncate">Video Editor Pro (Timeline &amp; FX)</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setMobileMenuOpen(false);
+              setFilmPrefill({ id: Date.now(), story: '', openTab: 'film', autoGenerate: false });
+              setActiveView('film');
+            }}
+            className="flex min-h-[42px] w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-sm font-medium text-[#111827] transition-colors hover:bg-[#F1F3F9] dark:text-[#E2E8F0] dark:hover:bg-[#1C2235]"
+          >
+            <Clapperboard className="h-4 w-4 text-[#4338CA] dark:text-[#818CF8]" />
+            <span className="truncate">Kahani → Animated Film</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setMobileMenuOpen(false);
+              setFilmPrefill({ id: Date.now(), story: '', openTab: 'camera', autoGenerate: false });
+              setActiveView('film');
+            }}
+            className="flex min-h-[42px] w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-sm font-medium text-[#111827] transition-colors hover:bg-[#F1F3F9] dark:text-[#E2E8F0] dark:hover:bg-[#1C2235]"
+          >
+            <Camera className="h-4 w-4 text-[#4338CA] dark:text-[#818CF8]" />
+            <span className="truncate">Live Camera &amp; Photo FX</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setMobileMenuOpen(false);
+              setActiveView('alfiyyah');
+            }}
+            className="flex min-h-[42px] w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-sm font-medium text-[#111827] transition-colors hover:bg-[#F1F3F9] dark:text-[#E2E8F0] dark:hover:bg-[#1C2235]"
+          >
+            <BookOpen className="h-4 w-4 text-[#4338CA] dark:text-[#818CF8]" />
+            <span className="truncate">Alfiyyah Exam Ustad (1–4)</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setMobileMenuOpen(false);
+              setStudioPrefill({
+                id: Date.now(),
+                tool: 'khutbah',
+                topic: '',
+                autoGenerate: false,
+              });
+              setActiveView('studio');
+            }}
+            className="flex min-h-[42px] w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-sm font-medium text-[#111827] transition-colors hover:bg-[#F1F3F9] dark:text-[#E2E8F0] dark:hover:bg-[#1C2235]"
+          >
+            <Moon className="h-4 w-4 text-[#4338CA] dark:text-[#818CF8]" />
+            <span className="truncate">Islamic Khutbah (Arabic)</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setMobileMenuOpen(false);
+              setActiveView('studio');
+            }}
+            className="flex min-h-[42px] w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-sm font-medium text-[#111827] transition-colors hover:bg-[#F1F3F9] dark:text-[#E2E8F0] dark:hover:bg-[#1C2235]"
+          >
+            <GraduationCap className="h-4 w-4 text-[#4338CA] dark:text-[#818CF8]" />
+            <span className="truncate">Paper, Thesis &amp; Book</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setMobileMenuOpen(false);
+              setActiveView('game');
+            }}
+            className="flex min-h-[42px] w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-sm font-medium text-[#111827] transition-colors hover:bg-[#F1F3F9] dark:text-[#E2E8F0] dark:hover:bg-[#1C2235]"
+          >
+            <Swords className="h-4 w-4 text-[#4338CA] dark:text-[#818CF8]" />
+            <span className="truncate">Fort Conquest (200 Kills)</span>
+          </button>
           <button
             type="button"
             onClick={() => {
@@ -1695,6 +3204,23 @@ export default function App() {
           >
             <BrainCircuit className="h-4 w-4 text-[#4338CA] dark:text-[#818CF8]" />
             <span className="truncate">ML Lab (Machine Learning)</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setMobileMenuOpen(false);
+              setAiSongPrefill({
+                id: Date.now(),
+                referenceSong: 'Kesariya',
+                topic: '',
+                autoGenerate: false,
+              });
+              setActiveView('songs');
+            }}
+            className="flex min-h-[42px] w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-sm font-medium text-[#111827] transition-colors hover:bg-[#F1F3F9] dark:text-[#E2E8F0] dark:hover:bg-[#1C2235]"
+          >
+            <Wand2 className="h-4 w-4 text-[#4338CA] dark:text-[#818CF8]" />
+            <span className="truncate">AI Song Maker (Suno)</span>
           </button>
           <button
             type="button"
@@ -1770,8 +3296,8 @@ export default function App() {
           </button>
         </div>
 
-        {/* Mobile Nav Links inside Drawer */}
-        <div className="space-y-1 md:hidden">
+        {/* Mobile & Tablet Nav Links inside Drawer */}
+        <div className="space-y-1 lg:hidden">
           <p className="px-2.5 text-xs font-medium text-[#525B6D] dark:text-[#94A3B8]">
             Sections
           </p>
@@ -2013,7 +3539,7 @@ export default function App() {
   );
 
   return (
-    <div className="flex h-dvh w-full flex-col overflow-hidden bg-[#F6F7FB] text-[#111827] dark:bg-[#0B0E17] dark:text-[#F1F5F9]">
+    <div className="sz-print-flow flex h-dvh w-full flex-col overflow-hidden bg-[#F6F7FB] text-[#111827] dark:bg-[#0B0E17] dark:text-[#F1F5F9]">
       {/* Hidden native inputs for photo upload & fallback folder pick */}
       <input
         ref={photoUploadInputRef}
@@ -2033,7 +3559,7 @@ export default function App() {
       />
 
       {/* Top Navigation Bar — strict 3-zone contract */}
-      <header className="z-30 flex h-14 shrink-0 items-center justify-between gap-8 border-b border-[#E5E8F0] bg-white px-4 sm:px-6 dark:border-[#232A3E] dark:bg-[#131724]">
+      <header className="sz-no-print z-30 flex h-14 shrink-0 items-center justify-between gap-6 border-b border-[#E5E8F0] bg-white px-4 sm:px-6 dark:border-[#232A3E] dark:bg-[#131724]">
         {/* Zone 1: Brand wordmark (plus mobile drawer trigger on narrow screens) */}
         <div className="flex items-center gap-2.5 shrink-0">
           <button
@@ -2058,8 +3584,8 @@ export default function App() {
           </button>
         </div>
 
-        {/* Zone 2: 4 clean single-line text nav links */}
-        <nav className="hidden md:flex items-center gap-7 text-sm font-medium">
+        {/* Zone 2: Clean single-line text nav links */}
+        <nav className="hidden lg:flex items-center gap-2 xl:gap-3.5 text-xs xl:text-[13px] font-medium">
           {navItems.map((item) => {
             const isActive = activeView === item.id;
             return (
@@ -2082,20 +3608,55 @@ export default function App() {
           })}
         </nav>
 
-        {/* Zone 3: Single primary action */}
-        <button
-          type="button"
-          onClick={handleNewChat}
-          className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg bg-[#4338CA] px-3.5 py-2 text-xs font-medium text-white transition-colors hover:bg-[#3730A3] whitespace-nowrap shrink-0 dark:bg-[#6366F1] dark:hover:bg-[#4F46E5]"
-        >
-          <Plus className="h-3.5 w-3.5" />
-          <span>Nayi Chat</span>
-        </button>
+        {/* Zone 3: Program Switcher + Primary Action */}
+        <div className="flex items-center gap-2 shrink-0">
+          <div
+            role="group"
+            aria-label="Online ya Offline Program chunein"
+            className="inline-flex items-center rounded-lg border border-[#E5E8F0] bg-[#F6F7FB] p-0.5 dark:border-[#232A3E] dark:bg-[#0B0E17]"
+          >
+            <button
+              type="button"
+              onClick={() => handleSwitchProgramMode('online')}
+              title="Online Program (Sirf Network se)"
+              className={`inline-flex min-h-[32px] items-center gap-1 rounded-md px-2.5 text-xs font-semibold transition-colors whitespace-nowrap ${
+                programMode === 'online'
+                  ? 'bg-[#4338CA] text-white dark:bg-[#6366F1]'
+                  : 'text-[#525B6D] hover:text-[#111827] dark:text-[#94A3B8] dark:hover:text-white'
+              }`}
+            >
+              <Wifi className="h-3.5 w-3.5" />
+              <span className="hidden sm:inline">Online</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => handleSwitchProgramMode('offline')}
+              title="Offline Program (Bina Network)"
+              className={`inline-flex min-h-[32px] items-center gap-1 rounded-md px-2.5 text-xs font-semibold transition-colors whitespace-nowrap ${
+                programMode === 'offline'
+                  ? 'bg-[#059669] text-white'
+                  : 'text-[#525B6D] hover:text-[#111827] dark:text-[#94A3B8] dark:hover:text-white'
+              }`}
+            >
+              <WifiOff className="h-3.5 w-3.5" />
+              <span className="hidden sm:inline">Offline</span>
+            </button>
+          </div>
+
+          <button
+            type="button"
+            onClick={handleNewChat}
+            className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg bg-[#4338CA] px-3.5 py-2 text-xs font-medium text-white transition-colors hover:bg-[#3730A3] whitespace-nowrap shrink-0 dark:bg-[#6366F1] dark:hover:bg-[#4F46E5]"
+          >
+            <Plus className="h-3.5 w-3.5" />
+            <span className="hidden sm:inline">Nayi Chat</span>
+          </button>
+        </div>
       </header>
 
       {/* Mobile Slide-Over Drawer */}
       {mobileMenuOpen && (
-        <div className="fixed inset-0 z-50 flex lg:hidden">
+        <div className="sz-no-print fixed inset-0 z-50 flex lg:hidden">
           <div
             className="fixed inset-0 bg-black/45 backdrop-blur-xs"
             onClick={() => setMobileMenuOpen(false)}
@@ -2127,16 +3688,16 @@ export default function App() {
       )}
 
       {/* Workspace Body: Desktop Sidebar + Main Viewport */}
-      <div className="flex min-h-0 flex-1 overflow-hidden">
-        <aside className="hidden w-[272px] shrink-0 border-r border-[#E5E8F0] lg:block dark:border-[#232A3E]">
+      <div className="sz-print-flow flex min-h-0 flex-1 overflow-hidden">
+        <aside className="sz-no-print hidden w-[272px] shrink-0 border-r border-[#E5E8F0] lg:block dark:border-[#232A3E]">
           {SidebarContent}
         </aside>
 
-        <main className="relative flex min-w-0 flex-1 flex-col overflow-hidden">
+        <main className="sz-print-flow relative flex min-w-0 flex-1 flex-col overflow-hidden">
           {showWallpaper && (
             <div
               aria-hidden="true"
-              className="pointer-events-none absolute inset-0 z-0 overflow-hidden select-none"
+              className="sz-no-print pointer-events-none absolute inset-0 z-0 overflow-hidden select-none"
             >
               <img
                 src={WALLPAPER_IMAGE_PATH}
@@ -2247,12 +3808,211 @@ export default function App() {
                           </div>
                         </div>
                         <p className="mt-2.5 max-w-xl text-[15px] leading-relaxed text-[#334155] dark:text-[#CBD5E1]">
-                          Machine Learning Lab (Neural Networks, AutoML, Q-Learning, Vision &amp; NLP), 600% Sound World Songs, Notes Memory, Photo Studio aur Smart Voice Chat — sab ek standalone software app mein.
+                          Online aur Offline dono programs ke saath — Live AI &amp; World Songs online chalayein, aur Saved Songs (100x–1000x Smooth Booster), ML Lab, Photo Studio aur Notes bina internet use karein.
                         </p>
+
+                        <div className="mt-4 grid max-w-xl grid-cols-1 gap-2.5 sm:grid-cols-2">
+                          <button
+                            type="button"
+                            onClick={() => handleSwitchProgramMode('online')}
+                            className={`flex items-start gap-2.5 rounded-xl border px-3.5 py-2.5 text-left transition-colors ${
+                              programMode === 'online'
+                                ? 'border-[#4338CA] bg-[#EEF2FF] text-[#111827] dark:border-[#6366F1] dark:bg-[#191F38] dark:text-white'
+                                : 'border-[#E5E8F0] bg-white/80 text-[#334155] hover:border-[#4338CA] dark:border-[#232A3E] dark:bg-[#131724]/80 dark:text-[#CBD5E1]'
+                            }`}
+                          >
+                            <Wifi
+                              className={`mt-0.5 h-4 w-4 shrink-0 ${
+                                programMode === 'online'
+                                  ? 'text-[#4338CA] dark:text-[#818CF8]'
+                                  : 'text-[#64748B]'
+                              }`}
+                            />
+                            <div className="min-w-0">
+                              <p className="text-xs font-semibold">Online Program</p>
+                              <p className="text-[11px] text-[#525B6D] dark:text-[#94A3B8]">
+                                Sirf network se · Live AI Chat, Online Songs &amp; Save
+                              </p>
+                            </div>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleSwitchProgramMode('offline')}
+                            className={`flex items-start gap-2.5 rounded-xl border px-3.5 py-2.5 text-left transition-colors ${
+                              programMode === 'offline'
+                                ? 'border-[#059669] bg-emerald-50 text-[#111827] dark:border-emerald-600 dark:bg-emerald-950/40 dark:text-white'
+                                : 'border-[#E5E8F0] bg-white/80 text-[#334155] hover:border-[#059669] dark:border-[#232A3E] dark:bg-[#131724]/80 dark:text-[#CBD5E1]'
+                            }`}
+                          >
+                            <WifiOff
+                              className={`mt-0.5 h-4 w-4 shrink-0 ${
+                                programMode === 'offline'
+                                  ? 'text-[#059669] dark:text-emerald-400'
+                                  : 'text-[#64748B]'
+                              }`}
+                            />
+                            <div className="min-w-0">
+                              <p className="text-xs font-semibold">Offline Program</p>
+                              <p className="text-[11px] text-[#525B6D] dark:text-[#94A3B8]">
+                                Bina network · {savedSongs.length} Saved Songs, ML Lab, Math &amp; Photo
+                              </p>
+                            </div>
+                          </button>
+                        </div>
                       </div>
 
+                      {/* Separate Standalone Slideshow & PPT Maker Update Card */}
+                      <section className="mt-6 rounded-2xl border border-[#DDE2EE] bg-white/92 p-4 backdrop-blur-md sm:p-5 dark:border-[#232A3E] dark:bg-[#131724]/92">
+                        <div className="flex flex-wrap items-start justify-between gap-3">
+                          <div className="flex min-w-0 items-start gap-3">
+                            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[#EEF2FF] text-[#4338CA] dark:bg-[#1E2240] dark:text-[#818CF8]">
+                              <Presentation className="h-5 w-5" />
+                            </div>
+                            <div className="min-w-0">
+                              <p className="font-mono text-[11px] font-semibold uppercase tracking-[0.08em] text-[#4338CA] dark:text-[#A5B4FC]">
+                                New Update · Show &amp; Share · Online &amp; Offline
+                              </p>
+                              <h2 className="mt-0.5 font-display text-lg font-semibold tracking-tight text-[#111827] sm:text-xl dark:text-white">
+                                Slideshow &amp; PPT Maker
+                              </h2>
+                              <p className="mt-0.5 text-xs leading-relaxed text-[#525B6D] sm:text-sm dark:text-[#94A3B8]">
+                                Command likhkar PPT banayein, full-screen slideshow show chalayein (laser, grid, timer) aur link, WhatsApp ya offline .HTML / .PPTX file se share karein.
+                              </p>
+                            </div>
+                          </div>
+                        </div>
+
+                        <form
+                          onSubmit={(e) => {
+                            e.preventDefault();
+                            const trimmed = homePptPrompt.trim();
+                            setPptPrefill({
+                              id: Date.now(),
+                              instruction: trimmed,
+                              autoGenerate: trimmed.length >= 2,
+                              initialAction: 'edit',
+                            });
+                            setHomePptPrompt('');
+                            setActiveView('ppt');
+                          }}
+                          className="mt-4 flex flex-col gap-2 sm:flex-row"
+                        >
+                          <input
+                            type="text"
+                            value={homePptPrompt}
+                            onChange={(e) => setHomePptPrompt(e.target.value)}
+                            placeholder="Command likhein: e.g. 'Solar System par 8 slides ki Hinglish PPT banao'"
+                            className="min-h-[42px] flex-1 rounded-xl border border-[#DDE2EE] bg-[#F6F7FB] px-3.5 text-sm text-[#111827] placeholder:text-[#64748B] focus:border-[#4338CA] focus:bg-white focus:outline-none dark:border-[#263147] dark:bg-[#0B0E17] dark:text-white dark:placeholder:text-[#64748B] dark:focus:border-[#6366F1]"
+                          />
+                          <button
+                            type="submit"
+                            className="inline-flex min-h-[42px] items-center justify-center gap-2 rounded-xl bg-[#4338CA] px-4 text-xs font-semibold text-white transition-colors hover:bg-[#3730A3] whitespace-nowrap shrink-0 dark:bg-[#6366F1] dark:hover:bg-[#4F46E5]"
+                          >
+                            <Presentation className="h-4 w-4" />
+                            <span>PPT Banao</span>
+                          </button>
+                        </form>
+
+                        <div className="mt-3 flex flex-wrap items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() => setActiveView('ppt')}
+                            className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-[#E5E8F0] bg-[#F6F7FB] px-3 text-xs font-medium text-[#111827] transition-colors hover:border-[#4338CA] whitespace-nowrap shrink-0 dark:border-[#232A3E] dark:bg-[#0B0E17] dark:text-white"
+                          >
+                            <Presentation className="h-3.5 w-3.5 text-[#4338CA] dark:text-[#818CF8]" />
+                            <span>Open Studio</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setPptPrefill({
+                                id: Date.now(),
+                                initialDeck: savedPptDecks[0],
+                                initialAction: 'present',
+                              });
+                              setActiveView('ppt');
+                            }}
+                            className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-[#4338CA]/35 bg-[#EEF2FF] px-3 text-xs font-semibold text-[#3730A3] transition-colors hover:border-[#4338CA] whitespace-nowrap shrink-0 dark:border-[#6366F1]/40 dark:bg-[#1E2240] dark:text-[#C7D2FE]"
+                          >
+                            <Play className="h-3.5 w-3.5 fill-current" />
+                            <span>Show Slideshow</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setPptPrefill({
+                                id: Date.now(),
+                                initialDeck: savedPptDecks[0],
+                                initialAction: 'share',
+                              });
+                              setActiveView('ppt');
+                            }}
+                            className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-[#E5E8F0] bg-[#F6F7FB] px-3 text-xs font-medium text-[#111827] transition-colors hover:border-[#4338CA] whitespace-nowrap shrink-0 dark:border-[#232A3E] dark:bg-[#0B0E17] dark:text-white"
+                          >
+                            <Share2 className="h-3.5 w-3.5 text-[#4338CA] dark:text-[#818CF8]" />
+                            <span>Share PPT</span>
+                          </button>
+                        </div>
+
+                        {savedPptDecks.length > 0 && (
+                          <div className="mt-3.5 border-t border-[#E5E8F0] pt-3 dark:border-[#232A3E]">
+                            <p className="mb-1.5 text-[11px] font-semibold uppercase tracking-[0.06em] text-[#64748B] dark:text-[#94A3B8]">
+                              Recent Saved PPTs ({savedPptDecks.length})
+                            </p>
+                            <div className="divide-y divide-[#E5E8F0] dark:divide-[#232A3E]">
+                              {savedPptDecks.slice(0, 3).map((deckItem) => (
+                                <div
+                                  key={deckItem.id}
+                                  className="flex items-center justify-between gap-2 py-2 first:pt-1 last:pb-0"
+                                >
+                                  <div className="min-w-0">
+                                    <p className="truncate text-xs font-semibold text-[#111827] dark:text-white">
+                                      {deckItem.title}
+                                    </p>
+                                    <p className="font-mono text-[11px] tabular-nums text-[#64748B] dark:text-[#94A3B8]">
+                                      {deckItem.slides.length} slides · {deckItem.language}
+                                    </p>
+                                  </div>
+                                  <div className="flex items-center gap-1.5 shrink-0">
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setPptPrefill({
+                                          id: Date.now(),
+                                          initialDeck: deckItem,
+                                          initialAction: 'edit',
+                                        });
+                                        setActiveView('ppt');
+                                      }}
+                                      className="inline-flex min-h-[30px] items-center rounded-lg border border-[#E5E8F0] bg-[#F6F7FB] px-2.5 text-[11px] font-medium text-[#111827] hover:border-[#4338CA] whitespace-nowrap dark:border-[#232A3E] dark:bg-[#0B0E17] dark:text-white"
+                                    >
+                                      Open
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setPptPrefill({
+                                          id: Date.now(),
+                                          initialDeck: deckItem,
+                                          initialAction: 'present',
+                                        });
+                                        setActiveView('ppt');
+                                      }}
+                                      className="inline-flex min-h-[30px] items-center gap-1 rounded-lg bg-[#4338CA] px-2.5 text-[11px] font-semibold text-white hover:bg-[#3730A3] whitespace-nowrap dark:bg-[#6366F1]"
+                                    >
+                                      <Play className="h-3 w-3 fill-current" />
+                                      <span>Show</span>
+                                    </button>
+                                  </div>
+                                </div>
+                              ))}
+                            </div>
+                          </div>
+                        )}
+                      </section>
+
                       {/* 10 Interactive Starter Action Buttons */}
-                      <div className="mt-7 grid grid-cols-2 gap-2.5 sm:grid-cols-5">
+                      <div className="mt-6 grid grid-cols-2 gap-2.5 sm:grid-cols-5">
                         {QUICK_CHIPS.map((chip) => {
                           const Icon = chip.icon;
                           return (
@@ -2478,8 +4238,11 @@ export default function App() {
                               ytMusicSearchUrl={msg.action.ytMusicSearchUrl}
                               activeSongId={activeSong?.id || null}
                               resolvingSongId={resolvingSongId}
+                              savingSongId={savingSongId}
+                              savedSourceIds={savedSourceIds}
                               isPlaying={isAudioPlaying}
                               onTogglePlay={handleTogglePlaySong}
+                              onSaveSong={handleSaveSongOffline}
                               compact
                             />
                           )}
@@ -2565,6 +4328,34 @@ export default function App() {
                     </div>
                   )}
 
+                  {/* Search & Instruction Guide Character above Chat Search Bar */}
+                  <SearchGuideCharacter
+                    status={
+                      isBusy || isAiEditingPhoto || chatGuideState.status === 'loading'
+                        ? 'loading'
+                        : chatGuideState.status
+                    }
+                    message={
+                      isBusy || isAiEditingPhoto
+                        ? 'Jawab dhundh raha hu... thoda intezar karo!'
+                        : chatGuideState.message
+                    }
+                    idleHints={
+                      programMode === 'offline'
+                        ? [
+                            'Offline Mode chalu hai — Math (25*4), Yaadein ("yaad rakho..."), ya Saved Song poocho!',
+                            'Kisi bhi Saved Song ka naam likh kar bajao ya Photo Studio/ML Lab kholo.',
+                            'Live AI Chat ya naye World Songs search karne ke liye upar Online Program chuno!',
+                          ]
+                        : [
+                            'Yahan koi bhi sawal poocho, gana search karo, ya mic dabakar bolo!',
+                            'Koi gana pasand aaye toh Save dabao — bina internet bhi chalega!',
+                            'Photo upload karke bolkar edit karo ya ML Lab mein live AI chalao!',
+                          ]
+                    }
+                    compact
+                  />
+
                   {/* Unified Text + Voice Form */}
                   <form onSubmit={handleFormSubmit} className="flex items-center gap-2">
                     <button
@@ -2635,32 +4426,66 @@ export default function App() {
           {activeView === 'songs' && (
             <div className="relative z-10 h-full overflow-y-auto">
               <SongsPanel
+                programMode={programMode}
+                isOnline={isOnline}
                 query={songsQuery}
                 songs={songsList}
+                savedSongs={savedSongs}
                 youtubeSearchUrl={songsLinks.youtubeSearchUrl}
                 spotifySearchUrl={songsLinks.spotifySearchUrl}
                 ytMusicSearchUrl={songsLinks.ytMusicSearchUrl}
                 isLoading={isSearchingSongs}
                 error={songsError}
+                saveMessage={songSaveMessage}
                 activeSongId={activeSong?.id || null}
                 resolvingSongId={resolvingSongId}
+                savingSongId={savingSongId}
+                savedSourceIds={savedSourceIds}
                 isPlaying={isAudioPlaying}
                 isListening={isListening && voiceTarget === 'songs'}
+                onSwitchProgramMode={handleSwitchProgramMode}
                 onSearchSongs={searchSongsForPanel}
                 onTogglePlay={handleTogglePlaySong}
+                onSaveSong={handleSaveSongOffline}
+                onPlaySavedSong={handlePlaySavedSong}
+                onDeleteSavedSong={handleDeleteSavedSong}
+                onImportLocalAudioFiles={handleImportLocalAudioFiles}
                 onToggleVoiceForSongs={() => toggleListening('songs')}
+                aiSongPrefill={aiSongPrefill}
+                onPlayGeneratedTrack={handlePlayGeneratedTrack}
+                onSaveGeneratedTrack={handleSaveGeneratedTrack}
               />
             </div>
           )}
 
           {activeView === 'ml' && (
             <div className="relative z-10 h-full overflow-y-auto">
-              <MLStudio />
+              <div className="mx-auto w-full max-w-6xl px-4 pt-4 sm:px-6 lg:px-8">
+                <SearchGuideCharacter
+                  variant="guide-banner"
+                  idleHints={[
+                    'ML Lab Guide: Yahan Neural Network, Regression, K-Means, CSV AutoML aur Q-Learning bina internet offline chalte hain!',
+                    'Tip: "Train" ya "Step" dabakar live model ko sikhte hue dekhein, ya apni CSV file upload karein.',
+                  ]}
+                />
+              </div>
+              <MLStudio programMode={programMode} isOnline={isOnline} />
             </div>
           )}
 
           {activeView === 'photo' && (
             <div className="relative z-10 h-full overflow-y-auto">
+              <div className="mx-auto w-full max-w-6xl px-4 pt-4 sm:px-6 lg:px-8">
+                <SearchGuideCharacter
+                  variant="guide-banner"
+                  status={isAiEditingPhoto ? 'loading' : 'idle'}
+                  message={isAiEditingPhoto ? 'Photo edit kar raha hu... thoda ruko!' : undefined}
+                  idleHints={[
+                    'Photo Studio Guide: Pehle photo upload karo, phir sliders, presets, rotate ya caption offline edit karke PNG download karo!',
+                    'Tip: Online mode mein aap mic dabakar ya likhkar AI se bhi photo edit karwa sakte hain.',
+                  ]}
+                />
+              </div>
               <PhotoStudio
                 imageElement={photoElement}
                 imageName={photoName}
@@ -2676,12 +4501,77 @@ export default function App() {
                 onReset={handleResetPhoto}
                 onDownload={handleDownloadPhoto}
                 onToggleVoiceForPhoto={() => toggleListening('photo')}
+                onOpenLiveCamera={() => {
+                  setFilmPrefill({
+                    id: Date.now(),
+                    story: '',
+                    openTab: 'camera',
+                    autoGenerate: false,
+                  });
+                  setActiveView('film');
+                }}
+              />
+            </div>
+          )}
+
+          {activeView === 'ppt' && (
+            <div className="sz-print-flow relative z-10 h-full overflow-y-auto">
+              <PptStudio
+                programMode={programMode}
+                isOnline={isOnline}
+                prefillRequest={pptPrefill}
+                onOpenShowcaseViewer={(d) => {
+                  setShowcaseDeck(d);
+                  setShowcaseError('');
+                  setShowcaseLoading(false);
+                  setIsShowcaseOpen(true);
+                }}
+              />
+            </div>
+          )}
+
+          {activeView === 'video_editor' && (
+            <div className="relative z-10 h-full overflow-y-auto">
+              <VideoEditorPro
+                programMode={programMode}
+                isOnline={isOnline}
+                prefillRequest={videoEditorPrefill}
+              />
+            </div>
+          )}
+
+          {activeView === 'film' && (
+            <div className="relative z-10 h-full overflow-y-auto">
+              <FilmCameraStudio
+                programMode={programMode}
+                isOnline={isOnline}
+                prefillRequest={filmPrefill}
+                onSendPhotoToStudio={handleLoadDataUrlToPhotoStudio}
+                onSendToVideoEditor={(url, name, kind) => {
+                  setVideoEditorPrefill({
+                    id: Date.now(),
+                    mediaUrl: url,
+                    mediaName: name,
+                    mediaKind: kind,
+                  });
+                  setActiveView('video_editor');
+                }}
+                onOpenProVideoEditor={() => setActiveView('video_editor')}
               />
             </div>
           )}
 
           {activeView === 'notes' && (
             <div className="relative z-10 h-full overflow-y-auto">
+              <div className="mx-auto w-full max-w-4xl px-4 pt-4 sm:px-6 lg:px-8">
+                <SearchGuideCharacter
+                  variant="guide-banner"
+                  idleHints={[
+                    'Yaadein Guide: Yahan apni zaroori baatein, kaam aur reminders offline save rakho — PC band hone par bhi safe rahengi!',
+                    'Tip: Chat mein "yaad rakho ..." likhne par bhi note seedha yahan save ho jata hai.',
+                  ]}
+                />
+              </div>
               <NotesPanel
                 notes={notes}
                 onAddNote={(text) =>
@@ -2707,6 +4597,15 @@ export default function App() {
 
           {activeView === 'commands' && (
             <div className="relative z-10 h-full overflow-y-auto">
+              <div className="mx-auto w-full max-w-4xl px-4 pt-4 sm:px-6 lg:px-8">
+                <SearchGuideCharacter
+                  variant="guide-banner"
+                  idleHints={[
+                    'Commands Guide: Kisi bhi command card par click karke aap use turant Chat mein chala sakte hain!',
+                    'Tip: Voice mic dabakar Hindi, Urdu ya Hinglish mein seedha bolkar bhi kaam karwayein.',
+                  ]}
+                />
+              </div>
               <CommandsPanel
                 onRunCommand={(cmd, autoSend) => {
                   setActiveView('chat');
@@ -2717,6 +4616,33 @@ export default function App() {
                     requestAnimationFrame(() => inputRef.current?.focus());
                   }
                 }}
+              />
+            </div>
+          )}
+
+          {activeView === 'studio' && (
+            <div className="sz-print-flow relative z-10 h-full overflow-y-auto">
+              <DocumentStudio
+                programMode={programMode}
+                isOnline={isOnline}
+                prefillRequest={studioPrefill}
+                onOpenPptStudio={() => setActiveView('ppt')}
+              />
+            </div>
+          )}
+
+          {activeView === 'game' && (
+            <div className="relative z-10 h-full overflow-y-auto">
+              <FortConquestGame />
+            </div>
+          )}
+
+          {activeView === 'alfiyyah' && (
+            <div className="sz-print-flow relative z-10 h-full overflow-y-auto">
+              <AlfiyyahTutor
+                programMode={programMode}
+                isOnline={isOnline}
+                prefillRequest={alfiyyahPrefill}
               />
             </div>
           )}
@@ -2735,7 +4661,7 @@ export default function App() {
             const showAudioPlayer = !showYoutubePlayer && Boolean(activeSong.fullAudioUrl || activeSong.previewUrl);
 
             return (
-              <div className="relative z-20 shrink-0 border-t border-[#E5E8F0] bg-[#EEF2FF]/95 px-4 py-2.5 backdrop-blur-md dark:border-[#232A3E] dark:bg-[#151B30]/95">
+              <div className="sz-no-print relative z-20 shrink-0 border-t border-[#E5E8F0] bg-[#EEF2FF]/95 px-4 py-2.5 backdrop-blur-md dark:border-[#232A3E] dark:bg-[#151B30]/95">
                 <div className="mx-auto max-w-5xl space-y-2.5">
                   <div className="flex flex-wrap items-center justify-between gap-2.5">
                     <div className="flex min-w-0 flex-1 items-center gap-3">
@@ -2743,7 +4669,7 @@ export default function App() {
                         <div className="relative h-10 w-18 shrink-0 overflow-hidden rounded-lg border border-[#CBD2E1] bg-black dark:border-[#2E3856]">
                           <iframe
                             ref={youtubeIframeRef}
-                            src={`https://www.youtube.com/embed/${activeSong.videoId}?autoplay=1&rel=0&playsinline=1&enablejsapi=1`}
+                            src={`https://www.youtube.com/embed/${activeSong.videoId}?autoplay=1&rel=0&playsinline=1&enablejsapi=1&origin=${encodeURIComponent(window.location.origin)}`}
                             title={activeSong.title}
                             onLoad={() => {
                               forceYoutubeMaxVolume();
@@ -2784,7 +4710,7 @@ export default function App() {
                           )}
                           <span aria-hidden="true">·</span>
                           <span className="shrink-0 font-medium text-[#4338CA] dark:text-[#A5B4FC]">
-                            {showAudioPlayer ? `Sound ${Math.round(soundBoost * 100)}%` : 'Full Volume'}
+                            Sound {Math.round(soundBoost * 100)}x · Smooth
                           </span>
                         </div>
                       </div>
@@ -2817,33 +4743,45 @@ export default function App() {
                     )}
 
                     <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                      <div
+                        className="inline-flex flex-wrap items-center overflow-hidden rounded-lg border border-[#CBD2E1] bg-white dark:border-[#2E3856] dark:bg-[#0B0E17]"
+                        role="group"
+                        aria-label="Sound volume boost 100x to 1000x"
+                      >
+                        {SOUND_BOOST_OPTIONS.map((opt) => (
+                          <button
+                            key={opt.level}
+                            type="button"
+                            onClick={() => {
+                              unlockAudioContextSync();
+                              setSoundBoost(opt.level);
+                              if (showYoutubePlayer) {
+                                forceYoutubeMaxVolume();
+                              }
+                            }}
+                            className={`min-h-[30px] px-2 text-[11px] font-medium transition-colors whitespace-nowrap ${
+                              soundBoost === opt.level
+                                ? 'bg-[#4338CA] text-white dark:bg-[#6366F1]'
+                                : 'text-[#334155] hover:bg-[#EEF2FF] dark:text-[#CBD5E1] dark:hover:bg-[#1E2540]'
+                            }`}
+                          >
+                            {opt.label}
+                          </button>
+                        ))}
+                      </div>
                       {showAudioPlayer && (
                         <>
-                          <div
-                            className="inline-flex items-center overflow-hidden rounded-lg border border-[#CBD2E1] bg-white dark:border-[#2E3856] dark:bg-[#0B0E17]"
-                            role="group"
-                            aria-label="Sound volume boost"
+                          <button
+                            type="button"
+                            onClick={() => setClearVoice((prev) => !prev)}
+                            className={`inline-flex min-h-[30px] items-center rounded-lg border px-2 text-[11px] font-medium transition-colors whitespace-nowrap ${
+                              clearVoice
+                                ? 'border-[#4338CA] bg-[#4338CA]/10 text-[#4338CA] dark:border-[#6366F1] dark:bg-[#6366F1]/20 dark:text-[#A5B4FC]'
+                                : 'border-[#CBD2E1] bg-white text-[#525B6D] dark:border-[#2E3856] dark:bg-[#0B0E17] dark:text-[#94A3B8]'
+                            }`}
                           >
-                            {[
-                              { level: 1.5, label: '150%' },
-                              { level: 3, label: '300%' },
-                              { level: 4.5, label: '450%' },
-                              { level: 6, label: '600% Max' },
-                            ].map((opt) => (
-                              <button
-                                key={opt.level}
-                                type="button"
-                                onClick={() => setSoundBoost(opt.level)}
-                                className={`min-h-[30px] px-2 text-[11px] font-medium transition-colors whitespace-nowrap ${
-                                  soundBoost === opt.level
-                                    ? 'bg-[#4338CA] text-white dark:bg-[#6366F1]'
-                                    : 'text-[#334155] hover:bg-[#EEF2FF] dark:text-[#CBD5E1] dark:hover:bg-[#1E2540]'
-                                }`}
-                              >
-                                {opt.label}
-                              </button>
-                            ))}
-                          </div>
+                            Voice+
+                          </button>
                           <button
                             type="button"
                             onClick={() => setBassBoost((prev) => !prev)}
@@ -2913,15 +4851,50 @@ export default function App() {
                         </>
                       )}
 
-                      <a
-                        href={activeSong.youtubeUrl}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="inline-flex min-h-[30px] items-center gap-1 rounded-lg border border-[#CBD2E1] bg-white px-2.5 text-[11px] font-medium text-[#111827] transition-colors hover:border-[#4338CA] hover:text-[#4338CA] whitespace-nowrap dark:border-[#2E3856] dark:bg-[#0B0E17] dark:text-[#E2E8F0]"
-                      >
-                        <span>YouTube</span>
-                        <ExternalLink className="h-3 w-3" />
-                      </a>
+                      {(() => {
+                        const isActiveSaved = Boolean(
+                          activeSong.isOfflineSaved || savedSourceIds.has(activeSong.id)
+                        );
+                        const isSavingActive = savingSongId === activeSong.id;
+                        return (
+                          <button
+                            type="button"
+                            disabled={isSavingActive}
+                            onClick={() => handleSaveSongOffline(activeSong)}
+                            title={
+                              isActiveSaved
+                                ? 'Offline Library mein saved hai'
+                                : 'Offline sunne ke liye save karein'
+                            }
+                            className={`inline-flex min-h-[30px] items-center gap-1 rounded-lg border px-2.5 text-[11px] font-medium transition-colors whitespace-nowrap disabled:cursor-wait ${
+                              isActiveSaved
+                                ? 'border-emerald-300 bg-emerald-50 text-emerald-800 dark:border-emerald-800 dark:bg-emerald-950/50 dark:text-emerald-300'
+                                : 'border-[#CBD2E1] bg-white text-[#111827] hover:border-[#4338CA] hover:text-[#4338CA] dark:border-[#2E3856] dark:bg-[#0B0E17] dark:text-[#E2E8F0]'
+                            }`}
+                          >
+                            {isSavingActive ? (
+                              <Loader2 className="h-3 w-3 animate-spin" />
+                            ) : isActiveSaved ? (
+                              <BookmarkCheck className="h-3 w-3" />
+                            ) : (
+                              <Bookmark className="h-3 w-3" />
+                            )}
+                            <span>{isSavingActive ? 'Saving' : isActiveSaved ? 'Saved' : 'Save'}</span>
+                          </button>
+                        );
+                      })()}
+
+                      {!activeSong.isOfflineSaved && (
+                        <a
+                          href={activeSong.youtubeUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex min-h-[30px] items-center gap-1 rounded-lg border border-[#CBD2E1] bg-white px-2.5 text-[11px] font-medium text-[#111827] transition-colors hover:border-[#4338CA] hover:text-[#4338CA] whitespace-nowrap dark:border-[#2E3856] dark:bg-[#0B0E17] dark:text-[#E2E8F0]"
+                        >
+                          <span>YouTube</span>
+                          <ExternalLink className="h-3 w-3" />
+                        </a>
+                      )}
                       <button
                         type="button"
                         onClick={handleStopAudio}
@@ -2937,7 +4910,7 @@ export default function App() {
                     <div className="overflow-hidden rounded-xl border border-[#CBD2E1] bg-black dark:border-[#2E3856]">
                       <iframe
                         ref={youtubeIframeRef}
-                        src={`https://www.youtube.com/embed/${activeSong.videoId}?autoplay=1&rel=0&playsinline=1&enablejsapi=1`}
+                        src={`https://www.youtube.com/embed/${activeSong.videoId}?autoplay=1&rel=0&playsinline=1&enablejsapi=1&origin=${encodeURIComponent(window.location.origin)}`}
                         title={activeSong.title}
                         onLoad={() => {
                           forceYoutubeMaxVolume();
@@ -2957,13 +4930,45 @@ export default function App() {
         </main>
       </div>
 
-      {/* Offline Status Notice */}
-      {!isOnline && (
-        <div className="fixed bottom-4 left-4 z-50 flex items-center gap-2 rounded-xl border border-amber-300 bg-amber-50 px-3.5 py-2 text-xs font-medium text-amber-900 shadow-md dark:border-amber-800 dark:bg-amber-950 dark:text-amber-100">
+      {/* Offline Network / Cold-Boot Server Status Notice */}
+      {(!isOnline || !backendAlive) && (
+        <div className="fixed bottom-4 left-4 z-50 flex flex-wrap items-center gap-2 rounded-xl border border-amber-300 bg-amber-50 px-3.5 py-2 text-xs font-medium text-amber-900 shadow-md dark:border-amber-800 dark:bg-amber-950 dark:text-amber-100">
           <WifiOff className="h-3.5 w-3.5 shrink-0" />
-          <span>Offline Mode — Saved chats aur notes available hain</span>
+          <span>
+            {!isOnline
+              ? programMode === 'offline'
+                ? 'Offline Program — Saved Songs, ML Lab, War Game, Photo Studio aur Notes active hain'
+                : 'Network nahi hai — Offline features turant chal rahe hain'
+              : 'Local PC Cache se turant khul gaya! (Online AI server sleep mein hai — Offline Program active)'}
+          </span>
+          {programMode === 'online' && (
+            <button
+              type="button"
+              onClick={() => handleSwitchProgramMode('offline')}
+              className="rounded-lg bg-[#059669] px-2.5 py-1 text-[11px] font-semibold text-white whitespace-nowrap hover:bg-[#047857]"
+            >
+              Offline Program Chalu Karein
+            </button>
+          )}
+          {isOnline && !backendAlive && (
+            <button
+              type="button"
+              onClick={() => void checkBackendHealth()}
+              className="rounded-lg border border-amber-400/60 bg-white/80 px-2.5 py-1 text-[11px] font-semibold text-amber-950 whitespace-nowrap hover:bg-white dark:bg-black/25 dark:text-amber-100"
+            >
+              Reconnect Online
+            </button>
+          )}
         </div>
       )}
+
+      {/* Global Side Reminder Message Bubble & Alarm Drawer (Offline-first + Optional Firestore Sync) */}
+      <ReminderOverlay
+        isOnline={isOnline}
+        hideWhenIdle={isShowcaseOpen}
+        prefillRequest={reminderPrefill}
+        onActiveCountChange={handleReminderCountChange}
+      />
 
       {/* Windows 11 & Mobile App Install Modal */}
       <InstallAppModal
@@ -2974,10 +4979,41 @@ export default function App() {
         platform={platform}
         inIframe={inIframe}
         hasChatMessages={messages.length > 0}
+        offlineCacheReady={offlineCacheReady}
+        offlineCacheCount={offlineCacheCount}
+        isWarmingCache={isWarmingCache}
+        onRefreshOfflineCache={refreshOfflineCache}
         onInstallNative={installPWA}
         onDownloadChatTranscript={handleDownloadChatTranscript}
         onClose={() => setInstallModalOpen(false)}
       />
+
+      {/* Standalone Shared PPT Show Viewer */}
+      {isShowcaseOpen && (
+        <div className="sz-no-print fixed inset-0 z-[120] overflow-y-auto bg-[#0B0E17]">
+          <SharedPptViewer
+            deck={showcaseDeck}
+            isLoading={showcaseLoading}
+            error={showcaseError}
+            isOnline={isOnline}
+            onEditCopy={(d) => {
+              const copy: PptDeck = {
+                ...d,
+                id: `deck-${Date.now().toString(36)}`,
+                updatedAt: new Date().toISOString(),
+              };
+              handleCloseShowcaseViewer();
+              setPptPrefill({
+                id: Date.now(),
+                initialDeck: copy,
+                initialAction: 'edit',
+              });
+              setActiveView('ppt');
+            }}
+            onCloseToApp={handleCloseShowcaseViewer}
+          />
+        </div>
+      )}
     </div>
   );
 }

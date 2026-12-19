@@ -72,6 +72,88 @@ const COMMAND_GROUPS: CommandGroup[] = [
       { label: 'Python Scikit-learn Random Forest code likho', command: 'Code likho: Python scikit-learn Random Forest classifier pipeline', autoSend: true },
     ],
   },
+  {
+    number: '06.',
+    title: 'Paper, Thesis, Project & Book Studio',
+    description: 'Exam Question Papers (Answer Key ke saath), Research Thesis, Project Analysis/Viva Q&A, Poori Books, Notes aur PPT Outline.',
+    examples: [
+      { label: 'Class 10 Science ka Question Paper banao', command: 'Class 10 Science ka question paper banao', autoSend: true },
+      { label: 'AI in Healthcare par Thesis likho', command: 'AI in Healthcare par thesis likho', autoSend: true },
+      { label: 'Project Analyze & Viva Review kholo', command: 'project analyze studio kholo', autoSend: true },
+      { label: 'Python Zero to Hero Book banao', command: 'Python Zero to Hero book banao', autoSend: true },
+    ],
+  },
+  {
+    number: '07.',
+    title: 'Islamic Khutbah Studio (Arabic + Harakat)',
+    description: 'Jumu’ah, Eid-ul-Fitr, Eid-ul-Adha, Nikah aur Hijri mahino/dino ke hisaab se Quran Ayat aur Sahih Hadith ke saath Arabic Khutbah.',
+    examples: [
+      { label: 'Jumma ka Arabic khutba banao', command: 'Jumma ka Arabic khutba banao', autoSend: true },
+      { label: 'Eid-ul-Fitr ka khutba banao', command: 'Eid-ul-Fitr ka khutba banao', autoSend: true },
+      { label: 'Eid-ul-Adha Qurbani par khutba banao', command: 'Eid-ul-Adha Qurbani par khutba banao', autoSend: true },
+      { label: 'Taqwa aur Sabr par Arabic khutba likho', command: 'Taqwa aur Sabr par Arabic khutba likho', autoSend: true },
+    ],
+  },
+  {
+    number: '08.',
+    title: 'AI Song & Tune Maker (Suno Style)',
+    description: 'Kisi bhi pasandida gane ki tune & music style par apne topic ke lyrics, vocals aur beats ke saath naya gana banayein aur Offline Save karein.',
+    examples: [
+      { label: 'Kesariya ki tune me Dosti par gana banao', command: 'Kesariya ki tune me Dosti par gana banao', autoSend: true },
+      { label: 'Pasoori ki tune me Eid Mubarak gana banao', command: 'Pasoori ki tune me Eid Mubarak gana banao', autoSend: true },
+      { label: 'Tum Hi Ho ki dhun me Maa par song banao', command: 'Tum Hi Ho ki tune me Maa ki dua par gana banao', autoSend: true },
+    ],
+  },
+  {
+    number: '09.',
+    title: 'Fort Conquest War Game (200 Kills)',
+    description: 'Animated 2-team Fort war game — Talwar, Teer-Kaman, Haath aur Ghode (Horse) se lado, har shaheed warrior gate se dubara zinda hota hai jab tak pehle 200 Kills na ho jayein!',
+    examples: [
+      { label: 'Fort Conquest War Game kholo', command: 'war game kholo', autoSend: true },
+      { label: '200 Kills wali Fort Jang start karo', command: '200 kill fort jang game chalao', autoSend: true },
+      { label: 'Talwar, Teer aur Horse wala time-pass game', command: 'talwar teer horse wala game khelna hai', autoSend: true },
+    ],
+  },
+  {
+    number: '10.',
+    title: 'Alfiyyah Exam Ustad (Sharh Ibn ‘Aqil 1–4)',
+    description: 'Sharh Ibn ‘Aqil ki chaaron Jildon (Part 1–4) se koi bhi She’r, Shahid ya Page dein — Lafzi Tarjama, Tarkib, Basri/Kufi Ikhtilafat, Minhat al-Jalil hawale aur Doubt Clearing ke saath exam preparation.',
+    examples: [
+      { label: 'Alfiyyah Exam Ustad kholo', command: 'alfiyyah kitab kholo', autoSend: true },
+      { label: 'Kalamuna Lafzun Mufidun padhao (Jild 1 Page 13)', command: 'alfiyyah jild 1 page 13 kalamuna lafzun mufidun padhao', autoSend: true },
+      { label: 'Kana Sayyidan Umar ki Tarkib & Ikhtilaf (Jild 1 Page 261)', command: 'alfiyyah jild 1 page 261 kana sayyidan umar padhao', autoSend: true },
+    ],
+  },
+  {
+    number: '11.',
+    title: 'Animated Film & Live Camera Studio',
+    description: 'Kisi bhi kahani par characters, scenes, voice acting aur music ke saath poori animated film banayein (.webm download), ya Live Camera FX chalayein.',
+    examples: [
+      { label: 'Sher aur Khargosh ki Kahani par Animated Film banao', command: 'Ek sher aur chhote khargosh ki dosti ki kahani par animated video film banao', autoSend: true },
+      { label: 'Space Robot ki Story par Cartoon Film banao', command: 'Chhote scientist aur AI robot ke space adventure ki kahani par animated film banao', autoSend: true },
+      { label: 'Live Camera & Photo FX Studio kholo', command: 'live camera kholo', autoSend: true },
+    ],
+  },
+  {
+    number: '12.',
+    title: 'Pro Video Editor (Full NLE)',
+    description: 'Multi-track timeline, Trim/Split/Reverse/Freeze, Keyframes, Color LUTs & RGB Scope, Chroma Key Green Screen, Subtitles/Stickers, Audio EQ/Voiceover aur full .webm Export.',
+    examples: [
+      { label: 'Video Editor Pro Studio kholo', command: 'video editor kholo', autoSend: true },
+      { label: 'Reels / Shorts Video Edit karo', command: 'reels edit karne ke liye video editor chalao', autoSend: true },
+      { label: 'Green Screen & Color Grading Editor', command: 'green screen chroma key video editing karni hai', autoSend: true },
+    ],
+  },
+  {
+    number: '13.',
+    title: 'Slideshow & PPT Maker',
+    description: 'Apne command aur exact instructions ke mutabiq poori PPT banayein — 10 layouts, 8 themes, speaker notes, full-screen slideshow, command se live edit aur asli .PPTX / Print PDF export.',
+    examples: [
+      { label: 'AI in Education par 8 slide ki PPT banao', command: 'Artificial Intelligence in Education par 8 slides ki PPT banao, benefits, stats, comparison aur roadmap ke saath', autoSend: true },
+      { label: 'Solar System par 6 slide PPT (Hindi)', command: 'Solar System par 6 slides ki PPT Hindi mein banao, grahon ki table aur rochak tathya ke saath', autoSend: true },
+      { label: 'Startup Pitch Deck 10 slides (English)', command: 'Create a 10 slide pitch deck in English for a solar cold storage startup for farmers in dark theme', autoSend: true },
+    ],
+  },
 ];
 
 export function CommandsPanel({ onRunCommand }: CommandsPanelProps) {

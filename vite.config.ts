@@ -12,6 +12,7 @@ export default defineConfig(() => {
       tailwindcss(),
       VitePWA({
         registerType: 'autoUpdate',
+        useCredentials: true,
         includeAssets: [
           'favicon.ico',
           'smart-zone-icon.png',
@@ -19,21 +20,17 @@ export default defineConfig(() => {
           'pwa-192x192.png',
           'pwa-512x512.png',
           'pwa-maskable-512x512.png',
+          'sz-sw-offline.js',
         ],
         manifest: {
           id: '/',
           name: 'Smart Zone',
           short_name: 'Smart Zone',
           description:
-            'Smart Zone ek complete Machine Learning Software Application aur Smart AI Assistant hai — Neural Networks, AutoML, Q-Learning RL, Computer Vision, NLP aur 600% Sound Music ke saath.',
+            'Smart Zone ek complete Machine Learning Software Application aur Smart AI Assistant hai — Online aur Offline Program, Saved Songs, Neural Networks, AutoML, Q-Learning RL, Computer Vision aur 1000x Sound Music ke saath.',
           theme_color: '#000000',
           background_color: '#000000',
           display: 'standalone',
-          orientation: 'any',
-          categories: ['productivity', 'utilities', 'education'],
-          launch_handler: {
-            client_mode: 'navigate-existing',
-          },
           prefer_related_applications: false,
           start_url: '/',
           scope: '/',
@@ -59,6 +56,7 @@ export default defineConfig(() => {
           ],
         },
         workbox: {
+          importScripts: ['/sz-sw-offline.js'],
           maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,
           cleanupOutdatedCaches: true,
           skipWaiting: true,

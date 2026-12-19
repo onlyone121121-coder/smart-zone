@@ -1,4 +1,6 @@
+import { KhutbahConfig, PptLanguage, ReminderRepeat, StudioToolType } from '../types';
 import { containsBlockedContent } from './contentFilter';
+import { parseReminderCommand } from './reminderEngine';
 
 export const SITES: Record<string, string> = {
   youtube: 'youtube.com',
@@ -112,17 +114,18 @@ function isUnintelligibleGibberish(raw: string): boolean {
   // Pure punctuation / symbols like "???" or "....."
   if (lettersOnly.length === 0) return true;
 
-  // Single repeated character spam like "aaaaaa" or "zzzzz"
-  if (lettersOnly.length >= 5 && /^(.)\1+$/i.test(lettersOnly)) return true;
+  // Allow short casual Desi/English tokens ("h", "q", "k", "ok", "hn", "ha", "ois")
+  if (lettersOnly.length < 7) return false;
+
+  // Single repeated character spam like "aaaaaaaaaa" or "zzzzzzzz"
+  if (/^(.)\1+$/i.test(lettersOnly)) return true;
 
   // Long random consonant mash with zero vowels like "bcdfghjklmnp"
   const words = trimmed.toLowerCase().split(/\s+/).filter(Boolean);
   if (
-    words.length <= 2 &&
-    words.every((w) => {
-      const alpha = w.replace(/[^a-z]/g, '');
-      return alpha.length >= 6 && !/[aeiouy]/.test(alpha);
-    })
+    words.length === 1 &&
+    words[0].replace(/[^a-z]/g, '').length >= 8 &&
+    !/[aeiouy]/.test(words[0])
   ) {
     return true;
   }
@@ -148,9 +151,47 @@ export type ParsedIntent =
   | { type: 'photo_exit' }
   | { type: 'photo_save' }
   | { type: 'photo_edit'; instruction: string }
+  | {
+      type: 'ai_song_open';
+      referenceSong: string;
+      topic: string;
+      autoGenerate: boolean;
+    }
   | { type: 'song_search'; query: string }
   | { type: 'ml_open' }
+  | {
+      type: 'studio_open';
+      tool: StudioToolType;
+      topic: string;
+      autoGenerate: boolean;
+      khutbahType?: KhutbahConfig['khutbahType'];
+    }
   | { type: 'owner_open' }
+  | { type: 'game_open' }
+  | {
+      type: 'alfiyyah_open';
+      query: string;
+      part?: 1 | 2 | 3 | 4 | 'auto';
+      pageNumber?: number;
+      autoTeach: boolean;
+    }
+  | {
+      type: 'film_open';
+      story: string;
+      openTab: 'film' | 'camera';
+      autoGenerate: boolean;
+    }
+  | { type: 'video_editor_open'; initialCommand: string }
+  | {
+      type: 'ppt_open';
+      instruction: string;
+      slideCount?: number;
+      language?: PptLanguage;
+      autoGenerate: boolean;
+      initialAction?: 'edit' | 'present' | 'share';
+    }
+  | { type: 'reminder_open' }
+  | { type: 'reminder_add'; title: string; dueAtMs: number | null; repeat: ReminderRepeat }
   | { type: 'article'; prompt: string }
   | { type: 'open_url'; url: string; replyText: string; siteName: string; buttonLabel: string }
   | { type: 'ai_chat'; prompt: string };
@@ -182,32 +223,56 @@ export function parseCommand(raw: string, isEditingPhoto: boolean): ParsedIntent
     return { type: 'clear_notes' };
   }
 
-  if (has('yaad rakho', 'yaad rakh', 'remember', 'note kar', 'note down', 'likh lo')) {
+  // Kaam Reminders & Alarm commands (e.g. "5 min baad dawai khana ka reminder lagao", "reminder kholo")
+  if (
+    /\b(reminder|reminders|remainder|remindar|alarm|alarms|alram|alramm|yaad dilao|yaad dila do|yaad dilana|yaad dila dena|yad dilao|remind me|remind)\b/.test(
+      q
+    )
+  ) {
+    const wantsOpenOnly =
+      /\b(kholo|khol|open|dikhao|dikha|list|show|dekho|dekhna|check)\b/.test(q) &&
+      !/\b(\d|baje|bje|am|pm|min|mint|ghante|ghanta|hour|kal|tomorrow|roz|daily|baad|bad)\b/.test(q);
+    if (wantsOpenOnly) {
+      return { type: 'reminder_open' };
+    }
+    const parsedRem = parseReminderCommand(raw);
+    if (parsedRem.title || parsedRem.dueAtMs !== null) {
+      return {
+        type: 'reminder_add',
+        title: parsedRem.title,
+        dueAtMs: parsedRem.dueAtMs,
+        repeat: parsedRem.repeat,
+      };
+    }
+    return { type: 'reminder_open' };
+  }
+
+  if (has('yaad rakho', 'yaad rakh', 'yad rakho', 'yad rakh', 'remember', 'note kar', 'note down', 'likh lo')) {
     const noteText = raw
       .replace(
-        /^(hassaan\s*,?\s*)?(please\s+|zara\s+)?(yaad rakho|yaad rakhna|yaad rakh|remember|note kar lo|note karo|note kar|note down|likh lo)\s*(ki|ke|that|:|-)?\s*/i,
+        /^(hassaan\s*,?\s*|smart zone\s*,?\s*)?(please\s+|zara\s+)?(yaad rakho|yaad rakhna|yaad rakh|yad rakho|yad rakh|remember|note kar lo|note karo|note kar|note down|likh lo)\s*(ki|ke|that|:|-)?\s*/i,
         ''
       )
       .trim();
     return { type: 'add_note', noteText };
   }
 
-  if (has('kya yaad', 'yaad hai', 'meri notes', 'mere notes', 'my notes', 'notes dikhao')) {
+  if (has('kya yaad', 'yaad hai', 'yad hai', 'meri notes', 'mere notes', 'my notes', 'notes dikhao')) {
     return { type: 'list_notes' };
   }
 
-  if (has('kitne baje', 'time', 'samay', 'waqt', 'टाइम', 'समय') && q.split(' ').length <= 7) {
+  if (has('kitne baje', 'kitna baja', 'time kya', 'tyme', 'samay', 'waqt', 'टाइम', 'समय') && q.split(' ').length <= 7) {
     return { type: 'time' };
   }
 
   if (
-    has('date', 'tarikh', 'tareekh', 'तारीख', 'kaun sa din', 'konsa din', 'which day', 'what day', 'aaj ka din') &&
+    has('aaj ki date', 'aaj tarikh', 'tarikh', 'tareekh', 'tarik', 'तारीख', 'kaun sa din', 'konsa din', 'which day', 'what day', 'aaj ka din') &&
     q.split(' ').length <= 7
   ) {
     return { type: 'date' };
   }
 
-  if (q.split(' ').length < 4 && /\b(hi|hello|hey|namaste|hii|salam|assalam)\b/.test(q)) {
+  if (q.split(' ').length <= 3 && /\b(hi|hello|helo|hlo|hey|hii|salam|assalam|kaise ho|kese ho|kya haal)\b/.test(q)) {
     return { type: 'greeting' };
   }
 
@@ -273,18 +338,347 @@ export function parseCommand(raw: string, isEditingPhoto: boolean): ParsedIntent
     return { type: 'owner_open' };
   }
 
-  // Global Song / Music Search intent (any style: "gana bajao", "song sunao", "play kesariya", "arijit singh ke gane", "music search")
+  // Animated Fort Conquest War Game (200 Kills) intent
+  const isCodingOrTutorialQuestion = /\b(code|python|javascript|html|css|react|kaise banaye|how to make|tutorial)\b/.test(
+    q
+  );
+  if (
+    !isCodingOrTutorialQuestion &&
+    (/\b(war game|jang game|jung game|fort conquest|fort game|fort war|battle game|fighting game|game khel|game khlene|game khelna|khlene ka game|200 kill|200 kills)\b/.test(
+      q
+    ) ||
+      (/\b(game|khel|khelna|khlene|time pass|timepass)\b/.test(q) &&
+        /\b(jang|jung|fort|fatah|fatha|war|battle|talwar|teer|tirse|tir|ghoda|horse|army|kill|kholo|open|start|chalu|chalao|play)\b/.test(
+          q
+        )) ||
+      (/\b(fort|fatah|fatha|talwar|tirse)\b/.test(q) &&
+        /\b(jang|jung|war|200|team|kill|zinda|respawn|horse|ghoda)\b/.test(q)))
+  ) {
+    return { type: 'game_open' };
+  }
+
+  // Alfiyyah Ibn Malik / Sharh Ibn 'Aqil Exam Ustad intent
+  const hasAlfiyyahCue =
+    /\b(alfiya|alfiyyah|alfiyyat|ibn aqil|ibne aqil|ibn aqeel|ibn malik|sharh ibn|minhat al-?jalil|minhatul jalil|khulasah)\b/i.test(
+      q
+    ) ||
+    /(?:ألفية|ابن\s*عقيل|ابن\s*مالك|منحة\s*الجليل)/.test(raw) ||
+    (/\b(kalamuna|qala muhammad|akaluni|shawahid|shahid|tarkib|irab|i'rab|nahw|bab al-|bab ul-)\b/i.test(
+      q
+    ) &&
+      /\b(bayt|sher|syri|shayri|shair|padha|padhao|padhana|samjha|shakk|shak|exam|kitab|book|tarkib|kholo|open)\b/i.test(
+        q
+      ));
+
+  if (!isCodingOrTutorialQuestion && hasAlfiyyahCue) {
+    const partMatch = q.match(/\b(?:jild|part|vol|volume|bhag)\s*([1-4])\b/i);
+    const pageMatch = q.match(/\b(?:page|pg|safha|safa)\s*(?:no\.?|number)?\s*(\d{1,3})\b/i);
+    const part = partMatch ? (Number(partMatch[1]) as 1 | 2 | 3 | 4) : 'auto';
+    const pageNumber = pageMatch ? Number(pageMatch[1]) : undefined;
+
+    const isJustOpening =
+      /^(?:open|kholo|start|launch|chalu|dikhao)\b/i.test(q) &&
+      q.split(/\s+/).length <= 6 &&
+      !pageNumber &&
+      !/[\u0600-\u06FF]/.test(raw);
+
+    return {
+      type: 'alfiyyah_open',
+      query: isJustOpening ? '' : raw,
+      part,
+      pageNumber,
+      autoTeach: Boolean(!isJustOpening && (pageNumber || /[\u0600-\u06FF]/.test(raw) || raw.length > 22)),
+    };
+  }
+
+  // Slideshow & PPT Maker intent (e.g. "AI par 8 slide ki ppt banao", "slideshow kholo")
+  const hasExplicitVideoEditorCue =
+    /\b(video editor|video editing|video edit|edit video|chroma key|green screen|video trim|video cut|slide transition|timeline editor)\b/.test(
+      q
+    );
+  const hasPptCue =
+    /\b(ppt|pptx|powerpoint|power point|slideshow|slides?\s*show|presentation|presentasion|slide deck|pitch deck)\b/.test(
+      q
+    ) ||
+    (/\b(slide|slides|slids?)\b/.test(q) &&
+      /\b(banao|bahane|banane|bhanana|bhana|bnana|create|make|generate|build|ready|taiyar|tayyar|kholo|open|start|chalu|chalao|maker|studio|chahiye|do|de|dena|show|dikhao|share|bhejo|present|likho)\b/.test(
+        q
+      ));
+
+  if (!isCodingOrTutorialQuestion && !isEditingPhoto && !hasExplicitVideoEditorCue && hasPptCue) {
+    const countMatch = q.match(/\b(\d{1,2})\s*(?:slides?|slide\s*ki|slids?|pages?|page\s*ki|sheets?)\b/i);
+    const slideCount = countMatch
+      ? Math.max(3, Math.min(20, Number(countMatch[1])))
+      : undefined;
+
+    let language: PptLanguage | undefined;
+    if (/[\u0600-\u06FF]/.test(raw)) {
+      language = /\b(urdu|اردو|ہے|ہیں|کا|کی|کے)\b/.test(raw) ? 'urdu' : 'arabic';
+    } else if (/[\u0900-\u097F]/.test(raw)) {
+      language = 'hindi';
+    } else if (/\b(in english|english mein|english me|angrezi)\b/.test(q)) {
+      language = 'english';
+    } else if (/\b(in hindi|hindi mein|hindi me)\b/.test(q)) {
+      language = 'hindi';
+    } else if (/\b(in urdu|urdu mein|urdu me)\b/.test(q)) {
+      language = 'urdu';
+    } else if (/\b(in arabic|arabic mein|arbi mein|arbi me)\b/.test(q)) {
+      language = 'arabic';
+    } else if (/\bhinglish\b/.test(q)) {
+      language = 'hinglish';
+    }
+
+    const strippedTopic = raw
+      .replace(/\b\d{1,2}\s*(?:slides?|slids?|pages?|sheets?)\b/gi, ' ')
+      .replace(
+        /\b(ppt|pptx|powerpoint|power point|slideshow|slides?\s*show|slides?|slids?|presentation|presentasion|deck|maker|studio|banao|bahane|banane|bhanana|bhana|bnana|create|make|generate|build|kholo|open|start|chalu|chalao|show|dikhao|present|play|share|bhejo|send|link|please|plz|zara|mere liye|mujhe|meri|mera|last|saved|ek|a|an|the|ka|ki|ke|ko|par|pe|mein|me|on|about|for|in|karo|karna|do|de|dena|english|hindi|hinglish|urdu|arabic)\b/gi,
+        ' '
+      )
+      .replace(/\s+/g, ' ')
+      .trim();
+
+    const isJustOpening =
+      strippedTopic.length < 3 ||
+      (/^(?:open|kholo|start|launch|chalu|dikhao|show|share|present|play)\b/i.test(q) && q.split(/\s+/).length <= 5 && !slideCount);
+
+    let initialAction: 'edit' | 'present' | 'share' = 'edit';
+    if (isJustOpening) {
+      if (/\b(share|bhejo|send|link)\b/.test(q)) {
+        initialAction = 'share';
+      } else if (/\b(show|chalao|dikhao|present|play|run)\b/.test(q)) {
+        initialAction = 'present';
+      }
+    }
+
+    return {
+      type: 'ppt_open',
+      instruction: isJustOpening ? '' : raw.trim(),
+      slideCount,
+      language,
+      autoGenerate: !isJustOpening && strippedTopic.length >= 3,
+      initialAction,
+    };
+  }
+
+  // Pro Video Editor (Multi-track NLE) intent — keep Kahani/Animated Film separate
+  const hasVideoEditorCue =
+    /\b(video editor|video editing|edit video|video edit|video cut|video trim|clip edit|reels edit|timeline editor|chroma key|green screen|color grading|lut|video speed|slow motion|video transition|subtitle editor|voiceover editor|video export|mukammal video)\b/.test(
+      q
+    ) ||
+    (/\b(video|clip|reel|reels|footage)\b/.test(q) &&
+      /\b(edit|editing|trim|cut|split|merge|jod|crop|speed|slow|fast|reverse|transition|subtitle|watermark|lut|chroma|timeline|export|dub|filter)\b/.test(
+        q
+      ) &&
+      !/\b(kahani|khani|story|animated|cartoon)\b/.test(q));
+
+  if (!isCodingOrTutorialQuestion && !isEditingPhoto && hasVideoEditorCue) {
+    return { type: 'video_editor_open', initialCommand: raw.trim() };
+  }
+
+  // Animated Film & Live Camera Studio intent
+  const hasLiveCameraCue =
+    /\b(live camera|camera studio|camera fx|camera filter|selfie camera|camera kholo|camera on|live cam|photo khicho)\b/.test(
+      q
+    );
+  if (!isCodingOrTutorialQuestion && hasLiveCameraCue) {
+    return {
+      type: 'film_open',
+      story: '',
+      openTab: 'camera',
+      autoGenerate: false,
+    };
+  }
+
+  const hasFilmStudioCue =
+    /\b(animated video|animated film|animation video|cartoon video|cartoon film|kahani video|kahani par video|story video|story film|film banao|movie banao|film studio)\b/.test(
+      q
+    ) ||
+    (/\b(kahani|khani|story|character|cerctor|cartoon|animated|animation)\b/.test(q) &&
+      /\b(video|film|movie|banao|bhana|bhanana|hanao|bna|edit)\b/.test(q));
+
+  if (!isCodingOrTutorialQuestion && !isEditingPhoto && hasFilmStudioCue) {
+    const cleanedStory = raw
+      .replace(
+        /\b(mere liye|please|plz|zara|animated video|animated film|animation video|cartoon video|cartoon film|film studio|par|pe|uppar|upar|edit karke|banao|bhana|bhanana|bna|hanao|bhnana|video|film|movie|kholo|open|start|chalu|chalao)\b/gi,
+        ' '
+      )
+      .replace(/\s+/g, ' ')
+      .trim();
+
+    return {
+      type: 'film_open',
+      story: cleanedStory.length > 15 ? raw.trim() : '',
+      openTab: 'film',
+      autoGenerate: cleanedStory.length > 15,
+    };
+  }
+
+  // Academic Paper, Thesis, Project Analyzer & Book Studio intent
+  const isAskingExplanationNotCreation =
+    /\b(kya hota|kya hoti|what is|kaise check|how to check|meaning of|matlab kya)\b/.test(q) &&
+    !/\b(banao|bhanane|bnana|banane|likho|likhne|create|make|write|generate|analyze|analyse|nalize|review|kholo|open|studio)\b/.test(q);
+
+  if (!isAskingExplanationNotCreation) {
+    const extractStudioTopic = (stripRe: RegExp): string => {
+      return raw
+        .replace(stripRe, ' ')
+        .replace(
+          /\b(mere liye|humare liye|hamare liye|please|plz|zara|banao|bhanane|bnana|banane|bhanana|bhana|likho|likhne|karo|karna|kar do|karne ka|ka|ki|ke|par|pe|mein|me|for|on|about|create|make|write|generate|analyze|analyse|nalize|review|open|kholo|studio|arabic|arbi|arbic|language|urdu|hinglish|english|islamic|bhetrin|behtarin|achha|ache|acha|se|dena|do)\b/gi,
+          ' '
+        )
+        .replace(/\s+/g, ' ')
+        .trim();
+    };
+
+    // Islamic Khutbah Studio intent (Jumma, Eid-ul-Fitr, Eid-ul-Adha, Nikah, Ramadan, Hijri Months/Days)
+    const hasKhutbahWord = /\b(khutba|khutbah|khutaba|khotba|khutbe|khutbay)\b/.test(q);
+    const hasKhutbahOccasionAndAction =
+      /\b(jumma|jummah|jumuah|eid|eidul|eid-ul|nikah|nikaah)\b/.test(q) &&
+      /\b(banao|bhanane|bhanana|bnana|banane|likho|likhne|taiyar|tayyar|chahiye|do|de|dena|create|make|write|generate|read|padhna|kholo|open|bayan)\b/.test(
+        q
+      );
+
+    if (hasKhutbahWord || hasKhutbahOccasionAndAction) {
+      let khutbahType: KhutbahConfig['khutbahType'] = 'jumuah';
+      if (/\b(adha|azha|bakrid|qurbani|zilhijja|dhul.?hijjah)\b/.test(q)) {
+        khutbahType = 'eid_adha';
+      } else if (/\b(fitr|meethi eid|shawwal)\b/.test(q)) {
+        khutbahType = 'eid_fitr';
+      } else if (/\b(nikah|nikaah|shadi|shaadi)\b/.test(q)) {
+        khutbahType = 'nikah';
+      } else if (/\b(ramadan|ramzan|taraweeh|qadr|shab-e-qadr|ashra)\b/.test(q)) {
+        khutbahType = 'ramadan';
+      } else if (/\b(muharram|ashura|rabi|rajab|shaban|sha'ban|safar|mahina|mahine|mheni|hijri|din|dino)\b/.test(q) && !/\b(jumma|jummah|jumuah)\b/.test(q)) {
+        khutbahType = 'special';
+      }
+
+      const topic = extractStudioTopic(
+        /\b(khutba|khutbah|khutaba|khotba|khutbe|khutbay|jumma|jummah|jumuah|eid-ul-fitr|eid-ul-adha|eidul|eid|nikah|nikaah|bayan)\b/gi
+      );
+
+      return {
+        type: 'studio_open',
+        tool: 'khutbah',
+        khutbahType,
+        topic,
+        autoGenerate: true,
+      };
+    }
+
+    if (
+      /\b(question paper|qustion paper|exam paper|model paper|sample paper|test paper|prashn patra)\b/.test(q)
+    ) {
+      const topic = extractStudioTopic(
+        /\b(question paper|qustion paper|exam paper|model paper|sample paper|test paper|prashn patra)\b/gi
+      );
+      return { type: 'studio_open', tool: 'question_paper', topic, autoGenerate: Boolean(topic) };
+    }
+
+    if (/\b(thesis|thises|theses|dissertation|research paper)\b/.test(q)) {
+      const topic = extractStudioTopic(
+        /\b(thesis|thises|theses|dissertation|research paper)\b/gi
+      );
+      return { type: 'studio_open', tool: 'thesis', topic, autoGenerate: Boolean(topic) };
+    }
+
+    if (
+      /\b(project analyze|project analyse|project nalize|analyze project|analyse project|nalize project|project review)\b/.test(q) ||
+      (/\b(project|projct)\b/.test(q) && /\b(nalize|analyze|analyse|check|review|audit|viva)\b/.test(q))
+    ) {
+      const topic = extractStudioTopic(
+        /\b(project|projct|analyze|analyse|nalize|review|audit|viva)\b/gi
+      );
+      return { type: 'studio_open', tool: 'project_analyze', topic, autoGenerate: false };
+    }
+
+    if (
+      /\b(book|ebook|e-book|kitab|kitaab)\b/.test(q) &&
+      /\b(banao|bhanane|bnana|banane|likho|likhne|create|write|make|ready|kholo|open|studio|author)\b/.test(q)
+    ) {
+      const topic = extractStudioTopic(/\b(book|ebook|e-book|kitab|kitaab|creator|author)\b/gi);
+      return { type: 'studio_open', tool: 'book', topic, autoGenerate: Boolean(topic) };
+    }
+
+    if (/\b(paper & book|book studio|study studio|lab report|ppt outline|slide outline)\b/.test(q)) {
+      const topic = extractStudioTopic(
+        /\b(paper & book|book studio|study studio|lab report|ppt outline|slide outline)\b/gi
+      );
+      return {
+        type: 'studio_open',
+        tool: 'study_extra',
+        topic,
+        autoGenerate: Boolean(topic) && !/\b(studio|paper & book)\b/.test(q),
+      };
+    }
+  }
+
+  const isConversationalQuestion =
+    raw.includes('?') ||
+    /\b(kya|kyaa|kyu|kyun|kyon|kaise|kese|kysa|kaun|kon|konsa|kaunsa|kahan|kaha|kha|kab|kb|kitna|kitne|kitni|kisne|kisko|kiske|matlab|matlb|samjhao|smjhao|samjha|explain|define|difference|fark|fayda|nuksan|batao|btao|btana|batana|btaiye|likho|likh|translate|meaning|what|why|how|who|when|where|which|tell me|write|suggest|idea|tips|tarika|tareeka|recipe|code|error|fix|solve|problem|help|madad|story|kahani|kavita|shayari|joke|chutkula|malum|maloom)\b/.test(
+      q
+    );
+
+  // Suno-Style AI Song & Tune Generator intent (e.g. "Kesariya ki tune me Dosti par gana banao")
+  const hasSongNoun = /\b(gana|gaana|gane|gaane|song|songs|music|geet|track|rap)\b/.test(q);
+  const hasMakeVerb = /\b(banao|bhana|bhanana|bhanane|bnana|banane|bana|create|make|generate|compose|likho|likh)\b/.test(q);
+  const hasTuneOrSunoCue = /\b(suno|tune|tuin|dhun|tarz|beat|style|music ke saath|music ke satt|ki tarah|ki tarha)\b/.test(q);
+
+  if ((hasSongNoun && hasMakeVerb) || (hasTuneOrSunoCue && (hasMakeVerb || hasSongNoun))) {
+    let referenceSong = '';
+    let topic = '';
+
+    // Pattern: "<ref> ki/ke tune/dhun/style/music me/mein <topic> par/ka gana banao"
+    const tuneMatch = raw.match(
+      /^(.*?)\s+(?:ki|ke|ka)\s+(?:tune|tuin|dhun|tarz|beat|music|style)\s+(?:me|mein|pe|par)\s+(.+)$/i
+    );
+    if (tuneMatch) {
+      referenceSong = tuneMatch[1]
+        .replace(/^(please|plz|zara|mujhe|ek|naya|new)\s+/gi, '')
+        .trim();
+      topic = tuneMatch[2]
+        .replace(
+          /\b(par|pe|ka|ki|ke|gana|gaana|song|songs|music|banao|bhana|bhanana|bnana|banane|likho|create|make|generate|bana|do|dena|de)\b/gi,
+          ' '
+        )
+        .replace(/\s+/g, ' ')
+        .trim();
+    } else {
+      topic = raw
+        .replace(
+          /\b(suno|app|ki tarah|ki tarha|tune|tuin|dhun|tarz|gana|gaana|song|songs|music|banao|bhana|bhanana|bnana|banane|bana|create|make|generate|compose|likho|par|pe|mein|me|ka|ki|ke|ek|naya|new|please|plz|zara)\b/gi,
+          ' '
+        )
+        .replace(/\s+/g, ' ')
+        .trim();
+    }
+
+    return {
+      type: 'ai_song_open',
+      referenceSong,
+      topic,
+      autoGenerate: Boolean(topic),
+    };
+  }
+
+  // Global Song / Music Search intent — skip when user is asking a question ABOUT music/lyrics/writing
   const hasMusicKeyword =
     /\b(gana|gaana|gane|gaane|song|songs|music|geet|sangeet|track|album|remix|lofi|qawwali|naat|bhajan|गाना|गाने|गीत|संगीत)\b/.test(
       q
     );
   const hasPlayVerb = /\b(play|sunao|suna do|sunna|bajao|baja do|baja|chala do|chalao|lagao|laga do)\b/.test(q);
+  const isAskingAboutSong =
+    isConversationalQuestion &&
+    !/\b(bajao|baja do|sunao|suna do|lagao|laga do|play)\b/.test(q);
   const isJustOpenSpotifyOrYT =
     q.split(' ').length <= 3 &&
     /\b(spotify|youtube|yt|gaana|jiosaavn)\b/.test(q) &&
     /\b(kholo|open|on|launch|start)\b/.test(q);
 
-  if ((hasMusicKeyword || (hasPlayVerb && !/\b(video|movie|film|trailer|game)\b/.test(q))) && !isJustOpenSpotifyOrYT) {
+  if (
+    !isAskingAboutSong &&
+    (hasMusicKeyword || (hasPlayVerb && !/\b(video|movie|film|trailer|game)\b/.test(q))) &&
+    !isJustOpenSpotifyOrYT
+  ) {
     const cleanedSong = clean(
       q.replace(
         /\b(youtube|yt|spotify|jiosaavn|google|gana|gaana|gane|gaane|song|songs|music|geet|sangeet|track|गाना|गाने|गीत|संगीत)\b/g,
@@ -306,13 +700,17 @@ export function parseCommand(raw: string, isEditingPhoto: boolean): ParsedIntent
   // Article writing via AI
   if (
     /\b(article|artical|lekh|nibandh|essay)\b/.test(q) &&
-    /\b(do|dena|likho|likh|chahiye|bhejo|batao|write|give|send|de)\b/.test(q)
+    /\b(do|dena|likho|likh|chahiye|bhejo|batao|btao|write|give|send|de)\b/.test(q)
   ) {
     return { type: 'article', prompt: raw };
   }
 
-  // Video link shortcut
-  if (/\b(video|vidio|clip|trailer|movie|film)\b/.test(q) && !_op) {
+  // Video link shortcut — only when user explicitly asks to search/watch/open a video
+  if (
+    /\b(video|vidio|clip|trailer|movie|film)\b/.test(q) &&
+    !isConversationalQuestion &&
+    (_ex || /\b(dikhao|dekho|watch|youtube|yt)\b/.test(q))
+  ) {
     const query = clean(q.replace(/\b(video|vidio|clip)\b/g, ' ')) || q;
     return {
       type: 'open_url',
@@ -323,10 +721,10 @@ export function parseCommand(raw: string, isEditingPhoto: boolean): ParsedIntent
     };
   }
 
-  // News link shortcut
-  if (/\b(news|khabar|khabrein|samachar|headlines)\b/.test(q)) {
+  // News link shortcut — ONLY when user asks to open Google News site/page, let AI answer actual news questions via Google Search
+  if (/\b(google news|news site|news website|news page)\b/.test(q) && _op) {
     const topic = clean(
-      q.replace(/\b(news|khabar|khabrein|samachar|headlines|aaj|ki|ke|today|latest|taaza)\b/g, ' ')
+      q.replace(/\b(news|khabar|khabrein|samachar|headlines|site|website|page|google|aaj|ki|ke|today|latest|taaza)\b/g, ' ')
     );
     const url = topic
       ? `https://news.google.com/search?q=${encodeURIComponent(topic)}&hl=hi&gl=IN&ceid=IN:hi`
@@ -335,15 +733,27 @@ export function parseCommand(raw: string, isEditingPhoto: boolean): ParsedIntent
     return {
       type: 'open_url',
       url,
-      replyText: `${label} dekhne ke liye Google News khol sakte hain 📰 Agar aap koi khabar yahan paste karein to main uska short summary bhi bana dunga!`,
+      replyText: `${label} dekhne ke liye Google News khol sakte hain 📰`,
       siteName: 'Google News',
       buttonLabel: `${label} padhein`,
     };
   }
 
-  // Route general questions to AI unless explicit search/open/play or direct site name
+  // Route ALL questions & natural chat directly to Gemini AI unless explicit "open site" or "google/youtube par search karo"
   const directSite = findKey(q, SITES);
-  if (!_ex && !_op && !_pl && !(q.split(' ').length <= 3 && directSite)) {
+  const explicitWebSearchCmd =
+    /\b(youtube|yt|google|amazon|flipkart|wiki|wikipedia|maps)\s+(par|pe|mein|me)\b/.test(q) && _ex;
+  const explicitOpenSiteCmd =
+    Boolean(directSite) &&
+    _op &&
+    !isConversationalQuestion &&
+    q.split(' ').length <= 5;
+
+  if (
+    !explicitWebSearchCmd &&
+    !explicitOpenSiteCmd &&
+    (isConversationalQuestion || (!_ex && !_op && !_pl && !(q.split(' ').length <= 3 && directSite)))
+  ) {
     return { type: 'ai_chat', prompt: raw };
   }
 
@@ -352,9 +762,7 @@ export function parseCommand(raw: string, isEditingPhoto: boolean): ParsedIntent
       q
     );
   const isSearch =
-    /\b(search|serch|sarch|dhundo|dhundho|dhundna|khojo|khoj|find|look up|video|ke bare|ke baare|about|kya hai|kaun hai|kaun the|kaise|how to|what is|who is|where is)\b/.test(
-      q
-    );
+    /\b(search|serch|sarch|dhundo|dhundho|dhundna|khojo|khoj|find|look up)\b/.test(q);
   const wantsYT = /\b(youtube|yt|video|यूट्यूब)\b/.test(q);
   const query = clean(q.replace(/\b(youtube|yt|google|यूट्यूब|गूगल)\b/g, ' '));
 

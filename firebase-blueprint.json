@@ -1,0 +1,92 @@
+{
+  "entities": {
+    "Reminder": {
+      "title": "Reminder",
+      "description": "A personal scheduled task reminder with alarm state, countdown timestamp, and optional repeat cadence.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the user who owns this reminder.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "title": {
+          "type": "string",
+          "description": "Short name of the task displayed in pre-time and due-time alarm messages.",
+          "minLength": 1,
+          "maxLength": 140
+        },
+        "note": {
+          "type": "string",
+          "description": "Optional short context note for the task; empty string when unused.",
+          "minLength": 0,
+          "maxLength": 300
+        },
+        "dueAtMs": {
+          "type": "integer",
+          "description": "Scheduled epoch timestamp in milliseconds when the reminder alarm triggers."
+        },
+        "repeat": {
+          "type": "string",
+          "description": "Recurrence interval when the reminder is completed.",
+          "enum": ["none", "daily", "weekly"]
+        },
+        "status": {
+          "type": "string",
+          "description": "Current lifecycle state of the reminder.",
+          "enum": ["pending", "snoozed", "done"]
+        },
+        "snoozeCount": {
+          "type": "integer",
+          "description": "Number of times this reminder has been snoozed."
+        },
+        "soundEnabled": {
+          "type": "boolean",
+          "description": "Whether the audible alarm chime plays when due."
+        },
+        "voiceEnabled": {
+          "type": "boolean",
+          "description": "Whether the spoken Hinglish alarm prompt reads the task name when due."
+        },
+        "completedAtMs": {
+          "type": "integer",
+          "description": "Epoch timestamp in milliseconds when marked done; 0 while active."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server-assigned creation timestamp (request.time)."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server-assigned last-update timestamp (request.time)."
+        }
+      },
+      "required": [
+        "ownerId",
+        "title",
+        "note",
+        "dueAtMs",
+        "repeat",
+        "status",
+        "snoozeCount",
+        "soundEnabled",
+        "voiceEnabled",
+        "completedAtMs",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/reminders/{reminderId}": {
+      "schema": {
+        "$ref": "#/entities/Reminder"
+      },
+      "description": "Private user-owned task reminders queried strictly by ownerId == request.auth.uid."
+    }
+  }
+}
