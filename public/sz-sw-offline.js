@@ -141,39 +141,43 @@
     );
   }
 
-  async function revalidateNavigationShell(req) {
+  async function applyFreshAppUpdate() {
     var controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
     var timer = controller
       ? setTimeout(function () {
           controller.abort();
-        }, 4500)
+        }, 10000)
       : null;
 
     try {
-      var netRes = await fetch(req, {
+      var netRes = await fetch('/?_sz_upd=' + Date.now(), {
         credentials: 'same-origin',
+        cache: 'no-store',
         redirect: 'manual',
         signal: controller ? controller.signal : undefined,
       });
       if (timer) clearTimeout(timer);
 
-      if (await validateAppShellHtml(netRes)) {
-        var html = await netRes.clone().text();
-        var deps = extractHtmlAssetUrls(html);
-        if (deps.length) {
-          // Warm new scripts/styles BEFORE updating HTML so cache stays atomic
-          await warmAssetUrlList(deps, false);
-        }
-        var cache = await caches.open(SZ_CACHE);
-        await cache.put('/', netRes.clone());
-        await cache.put('/index.html', netRes.clone());
-        await cache.put(req.url, netRes);
-        return true;
+      if (!(await validateAppShellHtml(netRes))) {
+        return { ok: false, error: 'Nayi app file verify nahi ho payi.' };
       }
+
+      var html = await netRes.clone().text();
+      var deps = extractHtmlAssetUrls(html);
+      var cache = await caches.open(SZ_CACHE);
+
+      if (deps.length) {
+        // Warm fresh scripts/styles BEFORE switching cached HTML so offline boot never breaks
+        await warmAssetUrlList(deps, true);
+      }
+
+      await cache.put('/', netRes.clone());
+      await cache.put('/index.html', netRes);
+      return { ok: true };
     } catch (e) {
       if (timer) clearTimeout(timer);
+      return { ok: false, error: 'Internet connection check karke dobara try karein.' };
     }
-    return false;
   }
 
   function isViteDevUtilityPath(pathname) {
@@ -198,8 +202,20 @@
   }
 
   self.addEventListener('install', function (event) {
-    self.skipWaiting();
-    event.waitUntil(warmCoreUrls());
+    // Only activate immediately on very first install (no existing controller).
+    // Subsequent updates wait until the user taps the "Update Karein" button.
+    if (!self.registration || !self.registration.active) {
+      self.skipWaiting();
+    }
+    event.waitUntil(
+      (async function () {
+        var cache = await caches.open(SZ_CACHE);
+        var hasRoot = await cache.match('/');
+        if (!hasRoot) {
+          await warmCoreUrls();
+        }
+      })()
+    );
   });
 
   self.addEventListener('activate', function (event) {
@@ -230,10 +246,40 @@
     var data = event.data;
     if (!data) return;
 
-    if (data.type === 'WARM_OFFLINE_SHELL') {
+    if (data.type === 'SKIP_WAITING') {
+      self.skipWaiting();
+    } else if (data.type === 'APPLY_APP_UPDATE') {
       event.waitUntil(
         (async function () {
-          await warmAssetUrlList(data.urls, Boolean(data.force));
+          var result = await applyFreshAppUpdate();
+          if (event.source && event.source.postMessage) {
+            event.source.postMessage({
+              type: 'SZ_UPDATE_PREPARED',
+              ok: result.ok,
+              error: result.error || null,
+            });
+          }
+        })()
+      );
+    } else if (data.type === 'WARM_OFFLINE_SHELL') {
+      event.waitUntil(
+        (async function () {
+          var safeUrls = Array.isArray(data.urls)
+            ? data.urls.filter(function (rawUrl) {
+                try {
+                  var u = new URL(rawUrl, self.location.origin);
+                  if (u.pathname === '/version.json' || u.pathname.indexOf('/api/') === 0) return false;
+                  // Keep cached HTML untouched during passive warming; only Update button replaces it
+                  if (!data.force && (u.pathname === '/' || u.pathname === '/index.html')) {
+                    return false;
+                  }
+                  return true;
+                } catch (e) {
+                  return false;
+                }
+              })
+            : [];
+          await warmAssetUrlList(safeUrls, Boolean(data.force));
           if (event.source && event.source.postMessage) {
             var cache = await caches.open(SZ_CACHE);
             var keys = await cache.keys();
@@ -309,19 +355,22 @@
     var pathname = url.pathname;
     if (
       pathname.indexOf('/api/') === 0 ||
+      pathname === '/version.json' ||
       pathname === '/sw.js' ||
       pathname === '/dev-sw.js' ||
       pathname === '/sz-sw-offline.js' ||
       pathname.indexOf('/workbox-') === 0 ||
       pathname === '/__vite_ping' ||
+      url.searchParams.has('_sz_upd') ||
       /\.pdf$/i.test(pathname)
     ) {
       return;
     }
 
-    // INSTANT COLD-BOOT NAVIGATION HANDLER (Cache-First + Safe Background Revalidate)
+    // INSTANT COLD-BOOT NAVIGATION HANDLER (Cache-First — NO silent background update overwrite!)
     // Ensures clicking the saved Windows 11 / Mobile app icon after full PC shutdown
-    // ALWAYS opens Smart Zone immediately in <50ms, even when backend/AI Studio is sleeping or offline.
+    // ALWAYS opens Smart Zone immediately in <50ms, AND keeps the current version locked
+    // until the user explicitly taps the "Update Karein" button on the update prompt.
     if (req.mode === 'navigate') {
       event.respondWith(
         (async function () {
@@ -332,15 +381,13 @@
             (await cache.match(req.url)) ||
             (await caches.match('/index.html'));
 
-          if (cachedShell) {
-            // Serve cached app shell immediately; quietly update in background only if healthy
-            event.waitUntil(revalidateNavigationShell(req));
+          if (cachedShell && !url.searchParams.has('__sz_v')) {
             return cachedShell;
           }
 
-          // First-ever launch before cache exists: fetch from network and cache atomically
+          // First-ever launch or explicit user-triggered update reload: fetch fresh shell atomically
           try {
-            var firstRes = await fetch(req, { credentials: 'same-origin' });
+            var firstRes = await fetch(req, { credentials: 'same-origin', cache: 'no-store' });
             if (await validateAppShellHtml(firstRes)) {
               var html = await firstRes.clone().text();
               var deps = extractHtmlAssetUrls(html);

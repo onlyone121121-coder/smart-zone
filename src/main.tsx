@@ -64,10 +64,23 @@ async function collectAndWarmAllAssets(force = false): Promise<number> {
 declare global {
   interface Window {
     __szWarmOfflineShell?: (force?: boolean) => Promise<number>;
+    __szSwUpdateReady?: boolean;
+    __szSwRegistration?: ServiceWorkerRegistration | null;
+    __szApplySwUpdate?: (() => Promise<void>) | null;
   }
 }
 
 window.__szWarmOfflineShell = collectAndWarmAllAssets;
+window.__szSwUpdateReady = false;
+window.__szSwRegistration = null;
+window.__szApplySwUpdate = null;
+
+function notifySwUpdateAvailable(registration: ServiceWorkerRegistration | null, applyFn: () => Promise<void>) {
+  window.__szSwUpdateReady = true;
+  window.__szSwRegistration = registration;
+  window.__szApplySwUpdate = applyFn;
+  window.dispatchEvent(new CustomEvent('sz-sw-update-available'));
+}
 
 function setupContinuousOfflineWarming() {
   if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) return;
@@ -96,22 +109,38 @@ function setupContinuousOfflineWarming() {
 
 setupContinuousOfflineWarming();
 
-// Do NOT force-reload the window on background SW updates during cold boot.
-// Updates apply cleanly while cached shell keeps instant startup active.
-registerSW({
+// Prompt-based updates: never force-reload or silently swap versions behind the user's back.
+// The full-screen AppUpdateGate overlay activates the new SW ONLY when the user presses "Update Karein".
+const updateSW = registerSW({
   immediate: true,
   onNeedRefresh() {
-    // Silent update — next launch uses refreshed assets cleanly
+    notifySwUpdateAvailable(window.__szSwRegistration ?? null, async () => {
+      await updateSW(true);
+    });
   },
   onRegisteredSW(_swUrl, registration) {
     if (!registration) return;
+    window.__szSwRegistration = registration;
     void collectAndWarmAllAssets(false);
-    window.setInterval(() => {
-      registration.update().catch(() => {});
-    }, 5 * 60 * 1000);
+
+    if (registration.waiting) {
+      notifySwUpdateAvailable(registration, async () => {
+        registration.waiting?.postMessage({ type: 'SKIP_WAITING' });
+      });
+    }
+
+    const triggerCheck = () => {
+      if (navigator.onLine) {
+        registration.update().catch(() => {});
+      }
+    };
+
+    window.setInterval(triggerCheck, 45 * 1000);
+    window.addEventListener('online', triggerCheck);
+    window.addEventListener('focus', triggerCheck);
     document.addEventListener('visibilitychange', () => {
       if (document.visibilityState === 'visible') {
-        registration.update().catch(() => {});
+        triggerCheck();
       }
     });
   },
@@ -125,7 +154,26 @@ if (import.meta.env.DEV && typeof navigator !== 'undefined' && 'serviceWorker' i
       updateViaCache: 'none',
     })
     .then((reg) => {
-      reg.update().catch(() => {});
+      window.__szSwRegistration = reg;
+      if (reg.waiting) {
+        notifySwUpdateAvailable(reg, async () => {
+          reg.waiting?.postMessage({ type: 'SKIP_WAITING' });
+        });
+      }
+      reg.addEventListener('updatefound', () => {
+        const installing = reg.installing;
+        if (!installing) return;
+        installing.addEventListener('statechange', () => {
+          if (installing.state === 'installed' && navigator.serviceWorker.controller) {
+            notifySwUpdateAvailable(reg, async () => {
+              reg.waiting?.postMessage({ type: 'SKIP_WAITING' });
+            });
+          }
+        });
+      });
+      if (navigator.onLine) {
+        reg.update().catch(() => {});
+      }
       void collectAndWarmAllAssets(false);
     })
     .catch(() => {});

@@ -38,6 +38,7 @@ import {
   Play,
   Plus,
   Presentation,
+  RefreshCw,
   Send,
   Share2,
   SlidersHorizontal,
@@ -106,6 +107,12 @@ import {
 } from './utils/pptEngine';
 import { FilmPrefillRequest, PptDeck, PptPrefillRequest, ReminderPrefillRequest, VideoEditorPrefillRequest } from './types';
 import { InstallAppModal } from './components/InstallAppModal';
+import {
+  AppUpdateGate,
+  CLIENT_APP_VERSION,
+  openAppUpdateCenter,
+  UPDATE_STATUS_EVENT,
+} from './components/AppUpdateGate';
 import { ReminderOverlay } from './components/ReminderOverlay';
 import { formatReminderTime, getPreTimeMessage } from './utils/reminderEngine';
 import {
@@ -344,6 +351,16 @@ export default function App() {
   const [showcaseError, setShowcaseError] = useState('');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [installModalOpen, setInstallModalOpen] = useState(false);
+  const [appUpdateReady, setAppUpdateReady] = useState(false);
+
+  useEffect(() => {
+    const onUpdateStatus = (e: Event) => {
+      const detail = (e as CustomEvent<{ hasUpdate?: boolean }>).detail;
+      setAppUpdateReady(Boolean(detail?.hasUpdate));
+    };
+    window.addEventListener(UPDATE_STATUS_EVENT, onUpdateStatus);
+    return () => window.removeEventListener(UPDATE_STATUS_EVENT, onUpdateStatus);
+  }, []);
 
   const isOnline = useOnlineStatus();
   const [manualOfflineLock, setManualOfflineLock] = useState<boolean>(() => {
@@ -3294,6 +3311,28 @@ export default function App() {
               {isInstalled ? 'Downloads & Backup' : 'Download / Install App'}
             </span>
           </button>
+          <button
+            type="button"
+            onClick={() => {
+              setMobileMenuOpen(false);
+              openAppUpdateCenter();
+            }}
+            className="flex min-h-[42px] w-full items-center justify-between gap-2 rounded-xl px-3 py-2 text-left text-sm font-medium text-[#111827] transition-colors hover:bg-[#F1F3F9] dark:text-[#E2E8F0] dark:hover:bg-[#1C2235]"
+          >
+            <span className="flex min-w-0 items-center gap-2.5">
+              <RefreshCw
+                className={`h-4 w-4 shrink-0 ${
+                  appUpdateReady ? 'text-[#059669]' : 'text-[#4338CA] dark:text-[#818CF8]'
+                }`}
+              />
+              <span className="truncate">
+                {appUpdateReady ? 'Naya Update Ready!' : 'App Update'}
+              </span>
+            </span>
+            <span className="shrink-0 font-mono text-[11px] text-[#64748B] tabular-nums dark:text-[#94A3B8]">
+              v{CLIENT_APP_VERSION.split('+')[0]}
+            </span>
+          </button>
         </div>
 
         {/* Mobile & Tablet Nav Links inside Drawer */}
@@ -3642,6 +3681,21 @@ export default function App() {
               <span className="hidden sm:inline">Offline</span>
             </button>
           </div>
+
+          <button
+            type="button"
+            onClick={openAppUpdateCenter}
+            title="App Update Check Karein"
+            aria-label="App Update Check Karein"
+            className={`inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border px-2.5 py-2 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
+              appUpdateReady
+                ? 'border-[#4338CA] bg-[#EEF2FF] text-[#3730A3] hover:bg-[#E0E7FF] dark:border-[#6366F1] dark:bg-[#6366F1]/20 dark:text-[#C7D2FE]'
+                : 'border-[#E5E8F0] bg-[#F8FAFC] text-[#111827] hover:border-[#4338CA] hover:text-[#4338CA] dark:border-[#232A3E] dark:bg-[#0B0E17] dark:text-[#E2E8F0] dark:hover:border-[#6366F1] dark:hover:text-[#A5B4FC]'
+            }`}
+          >
+            <RefreshCw className="h-3.5 w-3.5" />
+            <span className="hidden xl:inline">{appUpdateReady ? 'Update Ready' : 'Update'}</span>
+          </button>
 
           <button
             type="button"
@@ -4085,6 +4139,34 @@ export default function App() {
                             </button>
                           </div>
                         )}
+
+                        <div className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#E5E8F0] bg-white/88 px-4 py-3 backdrop-blur-md dark:border-[#232A3E] dark:bg-[#131724]/88">
+                          <div className="min-w-0">
+                            <p className="text-sm font-medium text-[#111827] dark:text-white">
+                              {appUpdateReady ? 'Naya Update Aaya Hai!' : 'App Update Option'}
+                            </p>
+                            <p className="text-xs text-[#525B6D] dark:text-[#94A3B8]">
+                              {appUpdateReady
+                                ? 'Naya version ready hai — Update button dabane par hi app update hokar on hoga.'
+                                : 'Naya update aate hi screen par message aayega aur Update button dabane par hi app on hoga.'}
+                              <span className="ml-2 font-mono text-[11px] text-[#64748B] tabular-nums dark:text-[#94A3B8]">
+                                v{CLIENT_APP_VERSION}
+                              </span>
+                            </p>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={openAppUpdateCenter}
+                            className={`inline-flex min-h-[38px] items-center gap-2 rounded-lg px-3.5 py-2 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                              appUpdateReady
+                                ? 'bg-[#4338CA] text-white hover:bg-[#3730A3] dark:bg-[#6366F1] dark:hover:bg-[#4F46E5]'
+                                : 'border border-[#CBD2E1] bg-white text-[#111827] hover:border-[#4338CA] hover:text-[#4338CA] dark:border-[#2E3856] dark:bg-[#0B0E17] dark:text-[#E2E8F0] dark:hover:border-[#6366F1] dark:hover:text-[#A5B4FC]'
+                            }`}
+                          >
+                            <RefreshCw className="h-3.5 w-3.5" />
+                            <span>{appUpdateReady ? 'Update Karein' : 'Update Check Karein'}</span>
+                          </button>
+                        </div>
                       </div>
                     </div>
                   ) : (
@@ -5014,6 +5096,9 @@ export default function App() {
           />
         </div>
       )}
+
+      {/* Mandatory Update Gate: shows on screen whenever a new app update is published */}
+      <AppUpdateGate isOnline={isOnline} />
     </div>
   );
 }

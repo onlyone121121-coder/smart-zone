@@ -13,6 +13,7 @@ import {
   containsBlockedContent,
   evaluateContentSafety,
 } from './src/utils/contentFilter.ts';
+import { AppBuildInfo, computeAppBuildInfo } from './buildVersion.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -5445,7 +5446,7 @@ app.get('/api/offline-manifest', (_req, res) => {
       distFiles
     );
     for (const u of distFiles) {
-      if (!u.endsWith('/sw.js') && !u.endsWith('/sz-sw-offline.js')) {
+      if (!u.endsWith('/sw.js') && !u.endsWith('/sz-sw-offline.js') && !u.endsWith('/version.json')) {
         urls.add(u);
       }
     }
@@ -5453,6 +5454,43 @@ app.get('/api/offline-manifest', (_req, res) => {
 
   res.json({ urls: Array.from(urls) });
 });
+
+let cachedBuildInfo: { info: AppBuildInfo; checkedAt: number } | null = null;
+function getCurrentAppBuildInfo(): AppBuildInfo {
+  const now = Date.now();
+  if (cachedBuildInfo && now - cachedBuildInfo.checkedAt < 2000) {
+    return cachedBuildInfo.info;
+  }
+
+  if (process.env.NODE_ENV === 'production') {
+    const versionFile = path.resolve(__dirname, 'dist', 'version.json');
+    if (fs.existsSync(versionFile)) {
+      try {
+        const parsed = JSON.parse(fs.readFileSync(versionFile, 'utf8')) as AppBuildInfo;
+        if (parsed && typeof parsed.buildId === 'string' && parsed.buildId.length > 0) {
+          cachedBuildInfo = { info: parsed, checkedAt: now };
+          return parsed;
+        }
+      } catch {
+        // fallback to live hash below
+      }
+    }
+  }
+
+  const info = computeAppBuildInfo(__dirname);
+  cachedBuildInfo = { info, checkedAt: now };
+  return info;
+}
+
+function sendAppVersionResponse(_req: express.Request, res: express.Response) {
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate, max-age=0');
+  res.setHeader('Pragma', 'no-cache');
+  res.setHeader('Expires', '0');
+  res.json(getCurrentAppBuildInfo());
+}
+
+app.get('/api/app-version', sendAppVersionResponse);
+app.get('/version.json', sendAppVersionResponse);
 
 async function startServer() {
   const PORT = Number(process.env.PORT) || 3000;
@@ -5472,7 +5510,9 @@ async function startServer() {
           if (
             filePath.endsWith('sw.js') ||
             filePath.endsWith('sz-sw-offline.js') ||
-            filePath.endsWith('manifest.webmanifest')
+            filePath.endsWith('manifest.webmanifest') ||
+            filePath.endsWith('version.json') ||
+            filePath.endsWith('index.html')
           ) {
             res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
           }
@@ -5483,6 +5523,7 @@ async function startServer() {
       })
     );
     app.get('*', (_req, res) => {
+      res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
       res.sendFile(path.join(distDir, 'index.html'));
     });
   }

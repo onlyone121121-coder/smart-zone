@@ -4,14 +4,22 @@ import fs from 'fs';
 import path from 'path';
 import {defineConfig} from 'vite';
 import {VitePWA} from 'vite-plugin-pwa';
+import {computeAppBuildInfo} from './buildVersion';
 
 export default defineConfig(() => {
+  const buildInfo = computeAppBuildInfo(__dirname);
+
   return {
+    define: {
+      __SZ_APP_VERSION__: JSON.stringify(buildInfo.version),
+      __SZ_BUILD_ID__: JSON.stringify(buildInfo.buildId),
+      __SZ_BUILD_TIME__: JSON.stringify(buildInfo.updatedAt),
+    },
     plugins: [
       react(),
       tailwindcss(),
       VitePWA({
-        registerType: 'autoUpdate',
+        registerType: 'prompt',
         useCredentials: true,
         includeAssets: [
           'favicon.ico',
@@ -59,11 +67,12 @@ export default defineConfig(() => {
           importScripts: ['/sz-sw-offline.js'],
           maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,
           cleanupOutdatedCaches: true,
-          skipWaiting: true,
-          clientsClaim: true,
+          skipWaiting: false,
+          clientsClaim: false,
           globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2}'],
+          globIgnores: ['version.json'],
           navigateFallback: 'index.html',
-          navigateFallbackDenylist: [/^\/api\//],
+          navigateFallbackDenylist: [/^\/api\//, /^\/version\.json$/],
           runtimeCaching: [
             {
               urlPattern: /^https:\/\/fonts\.googleapis\.com\/.*/i,
@@ -100,6 +109,31 @@ export default defineConfig(() => {
           type: 'classic',
         },
       }),
+      {
+        name: 'emit-version-manifest',
+        apply: 'build',
+        closeBundle(error?: Error): void {
+          if (error) {
+            return;
+          }
+          const distDir = path.resolve(__dirname, 'dist');
+          if (!fs.existsSync(distDir)) {
+            return;
+          }
+          const latestInfo = computeAppBuildInfo(__dirname);
+          // Match exact buildId baked into client bundle via define
+          const manifest = {
+            ...latestInfo,
+            version: buildInfo.version,
+            buildId: buildInfo.buildId,
+          };
+          fs.writeFileSync(
+            path.join(distDir, 'version.json'),
+            JSON.stringify(manifest, null, 2),
+            'utf8'
+          );
+        },
+      },
       // Copies src/assets into dist/ so root-relative URLs like
       // "/src/assets/images/..." (e.g. generate_image output) still resolve
       // in production builds. Do not remove.
